@@ -304,7 +304,7 @@ impl EndpointIoRoutines for FswtchUnicast {
     /// it: `hangup` only sets the cause, it does not run the state machine to
     /// `CS_DESTROY`, leaking the session. Success lets FS launch the state
     /// machine and tear the B-leg down normally when the call ends. This
-    /// matches the `ai-agent-seat` sibling. The failure itself (UDP bind to
+    /// matches the `ai-agent-seat` module. The failure itself (UDP bind to
     /// `0.0.0.0:0`) is near-impossible except under socket/port exhaustion.
     fn outgoing_channel(
         _session: Option<&Session>,

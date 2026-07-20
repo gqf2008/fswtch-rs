@@ -4,19 +4,27 @@
 
 These instructions apply to the whole repository.
 
-This is a Rust workspace for FreeSWITCH module bindings. The maintained code is primarily under:
+This is a Rust workspace for FreeSWITCH module bindings. The workspace **root
+package** is `ai-agent-seat` — an in-process FreeSWITCH AI agent endpoint module
+built as a cdylib, with its `src/` at the repo root. The library/helper crates
+live under `crates/`:
 
 - `crates/fswtch`: safe-ish helper API and compile-checked Rust module examples.
 - `crates/fswtch-sys`: raw FreeSWITCH ABI bindings and bindgen build script.
 - `crates/fswtch-src`: packaged FreeSWITCH headers used by default bundled builds.
+- `crates/fswtch-apm`: safe Rust wrappers over the vendored WebRTC audio-processing C++ (AEC3 / high-pass filter / noise suppressor / AGC2).
+- `crates/fswtch-apm-sys`: raw generated bindings to the vendored WebRTC audio-processing C++.
+- `crates/fswtch-unicast`: deployable cdylib endpoint module bridging call media over a single raw-PCM UDP socket.
 
-Deployable cdylib endpoint modules (e.g. `fswtch-unicast`, `ai-agent-seat`) live
-at the repo root — distinct from the library/helper crates under `crates/`.
-Their `[lib]` name and `module_exports! { module = … }` ident intentionally
-match the installed `.so` basename (no `mod_` prefix), because FreeSWITCH's
-loader derives the `dlsym` lookup name as `<basename>_module_interface`.
+Both deployable modules (`ai-agent-seat` at the root, `crates/fswtch-unicast`)
+are cdylib endpoint modules. Their `[lib]` name and `module_exports! { module = … }`
+ident intentionally match the installed `.so` basename (no `mod_` prefix), because
+FreeSWITCH's loader derives the `dlsym` lookup name as `<basename>_module_interface`.
 
-The root `freeswitch/` tree and `crates/fswtch-src/freeswitch/` contain vendored upstream FreeSWITCH sources/headers. Treat them as third-party inputs. Do not reformat or refactor vendored files unless the task explicitly requires changing vendored FreeSWITCH content.
+The `crates/fswtch-src/freeswitch/` tree contains vendored upstream FreeSWITCH
+headers, and `crates/fswtch-apm-sys/cpp/` contains vendored WebRTC audio-processing
+C++. Treat them as third-party inputs. Do not reformat or refactor vendored files
+unless the task explicitly requires changing vendored content.
 
 ## Build And Check Commands
 
@@ -64,12 +72,16 @@ FREESWITCH_LIB_DIR=/usr/lib/freeswitch cargo build
 
 ## Publishing
 
-Publish crates in dependency order:
+The published crates (`fswtch`, `fswtch-sys`, `fswtch-src`, `fswtch-apm`,
+`fswtch-apm-sys`) are released to crates.io in dependency order. The deployable
+modules (`ai-agent-seat`, `crates/fswtch-unicast`) are not published.
 
 ```sh
 cargo publish -p fswtch-src
 cargo publish -p fswtch-sys
 cargo publish -p fswtch
+cargo publish -p fswtch-apm-sys
+cargo publish -p fswtch-apm
 ```
 
 Before publishing, run the focused Rust checks.

@@ -3,9 +3,9 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 Rust workspace providing safe bindings and helper APIs for writing FreeSWITCH
-modules. This is a fork of `RustedBytes/fswtch` (now `gqf2008/fswtch-rs`); the
-extra crates and deployable modules on top of the upstream three are the
-maintained surface here.
+modules. Originally forked from `RustedBytes/fswtch` (now `gqf2008/fswtch-rs`),
+this codebase has since been fully rewritten; the maintained surface is the
+extra crates and deployable modules on top of the upstream three.
 
 `AGENTS.md` (repo root) and `README.md` cover scope, per-subsystem API coverage,
 and coding guidelines in depth — read them. This file captures the build/test
@@ -16,17 +16,18 @@ several files.
 
 Two distinct kinds of crates — do not confuse them:
 
+- **Workspace root package** (`ai-agent-seat`, `src/` at the repo root) —
+  in-process AI agent endpoint cdylib (audio-native LLM + Volcano/Doubao TTS,
+  kameo actors, mimalloc global allocator). `cargo build` with no `-p` builds
+  `libai_agent_seat.so`. Not published to crates.io.
 - **Library/helper crates** under `crates/`:
   - `fswtch` — safe-ish wrapper API + compile-checked examples (MSRV **1.87**).
   - `fswtch-sys` — raw FreeSWITCH ABI via bindgen (`links = "freeswitch"`).
   - `fswtch-src` — packaged FreeSWITCH headers; the `bundled` build reads these.
   - `fswtch-apm` / `fswtch-apm-sys` — safe + raw wrappers over the vendored
     WebRTC audio-processing C++ (AEC3 / HPF / NS / AGC2).
-- **Deployable cdylib modules** at the **repo root** (not under `crates/`):
-  - `fswtch-unicast` — endpoint module bridging call media over a single raw-PCM
-    UDP socket (UDP analogue of `mod_unicast`).
-  - `ai-agent-seat` — in-process AI agent endpoint (audio-native LLM +
-    Volcano/Doubao TTS, kameo actors, mimalloc global allocator).
+  - `fswtch-unicast` — deployable cdylib endpoint module bridging call media
+    over a single raw-PCM UDP socket (UDP analogue of `mod_unicast`). Not published.
 - `brain/` is a **Python** outbound-ESL "brain" (external ASR/LLM/TTS
   orchestration for the VAD example) — not Rust, not part of the cargo workspace.
 
@@ -56,9 +57,16 @@ cargo clippy --workspace --all-targets
 Build a deployable module:
 
 ```sh
-cargo build -p fswtch-unicast --release
+cargo build -p fswtch-unicast --release   # relocated crate, still -p-addressable
 # macOS产物是 .dylib；安装时改名为 fswtch_unicast.so
 ```
+
+`cargo build` with **no** `-p` builds the workspace root package (`ai-agent-seat`),
+producing `libai_agent_seat.so` (`.dylib` on macOS). Both deployable modules are
+cdylibs that link FreeSWITCH's `switch_*` symbols, so a final `cargo build` only
+succeeds when a real FreeSWITCH link library is present (`FREESWITCH_LIB_DIR` or
+pkg-config) — see the `live_fs` caveat below. `cargo check` (no link) always
+works under the default headers-only `bundled` build.
 
 Run a single test: `cargo test -p fswtch <name>` (e.g.
 `cargo test -p fswtch resample::tests`). Tests live inline in each
@@ -136,7 +144,7 @@ Consequences:
   FreeSWITCH expects — no `.raw()` conversion at the boundary.
 - Manual `extern "C" fn` module entry points (e.g. `switch_module_shutdown`)
   must wrap their body in `catch_unwind` themselves — see the pattern in
-  `fswtch-unicast/src/lib.rs`.
+  `crates/fswtch-unicast/src/lib.rs`.
 
 ## Architecture: endpoint I/O model (deployable modules)
 

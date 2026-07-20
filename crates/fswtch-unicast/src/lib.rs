@@ -110,7 +110,7 @@ impl Visit for FieldCollector {
             // `&dyn Debug`; `Arguments`'s `Debug` impl renders the formatted
             // text with NO surrounding quotes, so `{:?}` here is correct (not
             // `{}` — `&dyn Debug` has no `Display` bound). Matches the
-            // `ai-agent-seat` sibling.
+            // `ai-agent-seat` module.
             let _ = write!(self.0, "{:?}", value);
         } else {
             let _ = write!(self.0, "{}={:?}", field.name(), value);

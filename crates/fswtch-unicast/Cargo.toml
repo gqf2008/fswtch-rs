@@ -11,7 +11,7 @@ name = "fswtch_unicast"
 crate-type = ["cdylib"]
 
 [dependencies]
-fswtch = { path = "../crates/fswtch" }
+fswtch = { path = "../fswtch" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "net"] }
 anyhow = "1"
 tracing = "0.1"
