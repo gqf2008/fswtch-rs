@@ -1,0 +1,80 @@
+<!--
+  ============================================================================
+  ai_agent_seat — sample FreeSWITCH module configuration
+  ============================================================================
+
+  Install:  copy this file to FreeSWITCH's autoload configs dir. The filename
+            MUST be the underscore form — the module opens "ai_agent_seat.conf":
+            cp conf/ai_agent_seat.conf.xml /etc/freeswitch/autoload_configs/
+  Load:     read once at module load. To apply edits: `reloadxml` then restart
+            FreeSWITCH (the module is autoload; runtime `load` is unsupported —
+            see mimalloc note in src/lib.rs).
+
+  Two config layers (precedence HIGH → LOW):
+    1. Dialplan channel variables (per-call; same <param> names as below)
+    2. This module XML file         (global defaults)
+    3. Built-in defaults            (voice_core::config defaults)
+
+  Only pipeline_mode=asr_llm_tts is supported (audio_llm is deprecated).
+  ASR + TTS run over Aliyun DashScope WebSocket (shared key); the LLM is any
+  OpenAI-compatible / Doubao Responses endpoint selected by llm_provider.
+  ============================================================================
+-->
+<configuration name="ai_agent_seat.conf" description="AI Agent Seat (DashScope)">
+  <settings>
+
+    <!-- ════════════════════════════ Pipeline / providers ════════════════════════════ -->
+    <param name="pipeline_mode" value="asr_llm_tts"/>
+    <!-- LLM provider: doubao (Volcano ARK Responses API) | openrouter | openai -->
+    <param name="llm_provider" value="doubao"/>
+    <param name="asr_provider" value="dashscope"/>
+    <param name="tts_provider" value="dashscope"/>
+
+    <!-- ════════════════════════════ LLM (Doubao ARK Responses) ════════════════════════════ -->
+    <param name="llm_base_url" value="https://ark.cn-beijing.volces.com/api/v3"/>
+    <param name="llm_key"      value="CHANGE_ME_ark_api_key"/>
+    <param name="llm_model"    value="doubao-seed-2-0-mini-260428"/>
+
+    <!-- ════════════════════════════ DashScope (Fun-ASR + Qwen-Audio TTS) ════════════════════════════ -->
+    <!-- One key shared by ASR + TTS (Bearer). Endpoint resolution:
+         dashscope_endpoint (full override) > dashscope_workspace_id
+         (wss://{id}.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference) >
+         legacy wss://dashscope.aliyuncs.com/api-ws/v1/inference -->
+    <param name="dashscope_api_key"      value="CHANGE_ME_dashscope_api_key"/>
+    <param name="dashscope_workspace_id" value="CHANGE_ME_workspace_id"/>
+    <!-- ASR: fixed 16 kHz PCM input (pipeline native rate). -->
+    <param name="dashscope_asr_model" value="fun-asr-flash-2026-06-15"/>
+    <!-- TTS model + voice are REQUIRED (no load-time validation — empty values
+         fail at call time on the WebSocket). -->
+    <param name="dashscope_tts_model" value="qwen-audio-3.0-tts-flash"/>
+    <param name="dashscope_tts_voice" value="CHANGE_ME_voice_id"/>
+    <!-- TTS output rate; resampled back to the 16 kHz pipeline. -->
+    <param name="dashscope_tts_sample_rate" value="16000"/>
+
+    <!-- ════════════════════════════ Prompt ════════════════════════════ -->
+    <param name="system_prompt" value="你是一个友好的客服助手，回答简洁。直接用文字回复用户即可，你的回复会自动转成语音播放。不要主动挂断电话，除非用户明确要求。"/>
+    <!-- Or from a file: -->
+    <!-- <param name="system_prompt_file" value="/etc/freeswitch/ai-agent-seat/prompt.txt"/> -->
+
+    <!-- ════════════════════════════ VAD tuning (optional; deployed values shown) ════════════════════════════ -->
+    <param name="vad_speech_threshold" value="0.5"/>
+    <param name="vad_min_speech_rms" value="0.01"/>
+    <param name="vad_speech_onset_ms" value="80"/>
+    <param name="vad_silence_timeout_ms" value="500"/>
+
+    <!-- ════════════════════════════ AEC / NS (optional) ════════════════════════════ -->
+    <!-- Disabled: the in-module AEC needs the just-played TTS as its far-end
+         reference; right after answer there is none, so it suppresses the
+         near-end to silence. Leave off unless you know what you're doing. -->
+    <param name="aec_enabled" value="false"/>
+    <param name="aec_ns_enabled" value="false"/>
+
+    <!-- ════════════════════════════ Call limits (optional) ════════════════════════════ -->
+    <!-- Max call duration in seconds (0 = unlimited; LLM hangup tool is the
+         primary teardown path). -->
+    <!-- <param name="max_call_secs" value="0"/> -->
+    <!-- Barge-in TTS fade-out (ms). -->
+    <!-- <param name="audio_fade_out_ms" value="120"/> -->
+
+  </settings>
+</configuration>

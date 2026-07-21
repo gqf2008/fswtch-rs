@@ -4,6 +4,13 @@
 
 These instructions apply to the whole repository.
 
+> **Do NOT touch the sibling `vox-seat` project** (`/Users/sqb/Documents/GitHub/vox-seat`,
+> a.k.a. `/Volumes/Workspace/GitHub/vox-seat`): no edits, no builds, no test runs,
+> no git operations there. The root crate's path dependencies (`agent`, `voice-core`)
+> and `#[path]`-included shared sources point into it, so `cargo build`/`check` here
+> reads those files as compilation inputs — that read-only use is unavoidable and
+> fine; making any change there is not. (Owner instruction, 2026-07-21.)
+
 This is a Rust workspace for FreeSWITCH module bindings. The workspace **root
 package** is `ai-agent-seat` — an in-process FreeSWITCH AI agent endpoint module
 built as a cdylib, with its `src/` at the repo root. The library/helper crates
