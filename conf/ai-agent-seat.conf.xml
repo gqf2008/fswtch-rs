@@ -1,0 +1,127 @@
+<!--
+  ============================================================================
+  ai-agent-seat — sample FreeSWITCH module configuration
+  ============================================================================
+
+  Install:  copy this file to FreeSWITCH's autoload configs dir, e.g.
+            cp conf/ai-agent-seat.conf.xml /etc/freeswitch/autoload_configs/
+  Load:     the module loads this at switch_module_load time. To reload after
+            editing: `reloadxml` then restart the module (or restart freeswitch).
+
+  Two config layers are supported (precedence HIGH → LOW):
+    1. Dialplan channel variables  (per-call; same <param> names as below)
+       <action application="set" data="tts_voice=Cherry"/>
+       <action application="bridge" data="ai_agent/1000"/>
+    2. This module XML file         (global defaults — what you set below)
+    3. Built-in defaults            (see voice_core::VadConfig / ApiConfig)
+
+  A channel variable with the SAME NAME as a <param> overrides it per call.
+  Bare names — they live in FreeSWITCH's flat channel-variable namespace.
+
+  Two pipeline modes:
+    audio_llm    : caller audio → multimodal LLM directly (NO separate ASR).
+                   Needs: LLM (audio-capable model) + TTS. Skip the ASR block.
+    asr_llm_tts  : caller audio → Fun-ASR → text → LLM → TTS.
+                   Needs: LLM (any text model) + ASR + TTS. (default)
+  ============================================================================
+-->
+<configuration name="ai-agent-seat.conf" description="AI Agent Seat endpoint module (audio-native LLM agent)">
+
+  <settings>
+
+    <!-- ============================================================
+         Pipeline mode:  "audio_llm"  or  "asr_llm_tts"  (default)
+         ============================================================ -->
+    <param name="pipeline_mode" value="asr_llm_tts"/>
+
+    <!-- ============================================================
+         LLM  (required in BOTH modes)
+         Doubao (Volcano ARK) Responses API by default; any OpenAI-
+         compatible chat/responses endpoint works.
+         ============================================================ -->
+    <param name="llm_base_url" value="https://ark.cn-beijing.volces.com/api/v3"/>
+    <param name="llm_key"      value="CHANGE_ME_ark_api_key"/>
+    <param name="llm_model"    value="doubao-seed-2-0-mini-260428"/>
+    <!-- Optional LLM tuning (defaults: provider-specific / unset): -->
+    <!-- <param name="llm_temperature" value="0.7"/> -->
+    <!-- <param name="llm_max_tokens"   value="2048"/> -->
+    <!-- Streaming per-sentence TTS: lower first-audio latency, BUT disables
+         tool calling (speak/hangup/send_dtmf/transfer). Use only for
+         conversation-only deployments. Default false (opt-in). -->
+    <!-- <param name="llm_stream" value="false"/> -->
+    <!-- Auth header: "" = Authorization: Bearer (default);
+         "api-key" = api-key header (some OpenAI-compatible proxies). -->
+    <!-- <param name="llm_auth_mode" value=""/> -->
+
+    <!-- ============================================================
+         DashScope (Aliyun Model Studio) — shared by ASR + TTS
+         WebSocket: wss://{workspace_id}.cn-beijing.maas.aliyuncs.com/api-ws/v1/inference
+         Auth: Authorization: Bearer {dashscope_api_key}
+         ============================================================ -->
+    <param name="dashscope_api_key"     value="CHANGE_ME_dashscope_api_key"/>
+    <param name="dashscope_workspace_id" value="CHANGE_ME_workspace_id"/>
+    <!-- Full endpoint override (highest priority; use for Singapore region
+         or a custom MaaS domain). When set, workspace_id is ignored. -->
+    <!-- <param name="dashscope_endpoint" value="wss://{ws-id}.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/inference"/> -->
+
+    <!-- ============================================================
+         ASR  (only used when pipeline_mode = "asr_llm_tts")
+         Fun-ASR via the DashScope protocol above.
+         ============================================================ -->
+    <param name="asr_model" value="fun-asr-realtime"/>
+    <!-- Currently forced to 8000 (the pipeline sends native 8 kHz PCM; no
+         resampling). Setting another value logs a warning and is ignored. -->
+    <!-- <param name="asr_sample_rate" value="8000"/> -->
+
+    <!-- ============================================================
+         TTS  (CosyVoice / Qwen-Audio-TTS via DashScope)
+         tts_model + tts_voice are REQUIRED when TTS is used.
+         ============================================================ -->
+    <param name="tts_model" value="qwen-audio-tts"/>
+    <param name="tts_voice" value="CHANGE_ME_voice_id"/>
+    <!-- Output sample rate. 8000 matches the pipeline natively (no resampling).
+         Allowed: 8000/16000/22050/24000/44100/48000. -->
+    <!-- <param name="tts_sample_rate" value="8000"/> -->
+
+    <!-- ============================================================
+         System prompt (one of):
+           system_prompt        — inline text
+           system_prompt_file   — path to a file read at module load
+         ============================================================ -->
+    <param name="system_prompt" value="你是一个友好的客服助手，回答简洁。"/>
+    <!-- <param name="system_prompt_file" value="/etc/freeswitch/ai-agent-seat/prompt.txt"/> -->
+
+    <!-- ============================================================
+         VAD tuning (all optional — defaults shown)
+         VAD runs on upsampled 16 kHz frames via the earshot model.
+         ============================================================ -->
+    <!-- Speech-probability threshold (0-1). Higher = stricter (less noise/echo
+         triggered, may miss quiet speech). -->
+    <!-- <param name="vad_speech_threshold" value="0.5"/> -->
+    <!-- Silence after speech, in ms, before the utterance is sent to the
+         pipeline. Higher = waits longer (fewer splits, slower response). -->
+    <!-- <param name="vad_silence_timeout_ms" value="500"/> -->
+    <!-- RMS energy floor (linear 0-1). Frames below this are silence
+         regardless of VAD score — primary noise gate / TTS-echo defense. -->
+    <!-- <param name="vad_min_speech_rms" value="0.01"/> -->
+    <!-- Barge-in confirmation window (ms). How long the caller must speak
+         during TTS before interrupting. -->
+    <!-- <param name="vad_barge_in_confirm_ms" value="80"/> -->
+    <!-- Minimum cumulative voiced time (ms) before a speech segment starts.
+         Uses an accumulator with decay (see vad_speech_onset_decay). -->
+    <!-- <param name="vad_speech_onset_ms" value="80"/> -->
+    <!-- Per-frame decay of the onset accumulator when a frame is NOT voiced.
+         0.25 = one low-prob frame cancels 25% of accumulated onset. -->
+    <!-- <param name="vad_speech_onset_decay" value="0.25"/> -->
+
+    <!-- ============================================================
+         Audio / call limits (optional)
+         ============================================================ -->
+    <!-- Fade-out duration (ms) when barge-in occurs. -->
+    <!-- <param name="audio_fade_out_ms" value="80"/> -->
+    <!-- Maximum call duration in seconds (0 = unlimited). -->
+    <!-- <param name="max_call_secs" value="0"/> -->
+
+  </settings>
+
+</configuration>

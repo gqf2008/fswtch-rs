@@ -1,427 +1,229 @@
-//! Per-call actor (kameo) — owns the async pipeline state for one call.
-//!
-//! Each call spawns a [`CallActor`] at `outgoing_channel` time; the actor runs
-//! on the module tokio runtime and owns the conversation history + Volcano TTS
-//! session. The sync media thread (`io::write_frame`) feeds it speech segments
-//! via a per-call mpsc channel that the actor consumes with
-//! [`ActorRef::attach_stream`] as `StreamMessage<Vec<i16>>` — a non-blocking
-//! `try_send` on the media thread, zero `spawn` per segment. On hangup,
-//! `kill_channel` calls `actor_ref.kill()` which **immediately aborts** the
-//! actor task (any in-flight turn) and drops its state — the TTS WebSocket is
-//! torn down via `SessionInner::Drop`, fixing the "TTS keeps running after
-//! hangup" leak of the old spawn+Arc model.
-//!
-//! TTS audio flows through an SPSC ringbuf (`ringbuf::HeapRb<i16>`): the TTS
-//! driver loop owns the `Producer` (via the `on_audio` callback handed to the
-//! Volcano session) and pushes PCM directly; `io::read_frame` owns the
-//! `Consumer` and drains it. No forwarder task. TTS is fire-and-forget (one
-//! Volcano session per call, one `task_request` per turn) so `turn_pipeline`
-//! returns as soon as the TTS is fired — the mailbox is free during playback,
-//! and a `BargeIn` cancels the in-flight TTS immediately
-//! (`cancel_current_turn` + flush) rather than queueing behind the turn.
+//! ⚠️ A/B 双活副本：本文件与 `freeswitch/mod_voice_seat/src/actor.rs` 逐字同步。修改必须
+//!    双侧同改（同一 PR 成对出现）；A/B 对比结束后删除其中一个变体。
+
+//! Per-call actor launcher: spawns the `CallActor` (kameo) on the module's
+//! tokio runtime, wires the in-process control plane (FfiControl), and feeds
+//! it the speech + TTS channels via `SetupMedia`.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use anyhow::Result;
-use kameo::Actor;
-use kameo::actor::{ActorRef, Spawn, WeakActorRef};
-use kameo::error::{ActorStopReason, PanicError};
-use kameo::message::{Context, Message, StreamMessage};
-use parking_lot::Mutex;
-// `Producer` trait is required for `ringbuf::Prod::push_slice` method
-// resolution (it is a trait method, not inherent). We use the `Direct`
-// wrappers (`Prod`/`Cons`) on an `Arc<HeapRb<i16>>` directly (no `split`),
-// so only `Producer` needs to be in scope here.
-use ringbuf::traits::Producer;
-use tokio_util::sync::CancellationToken;
+use agent::control::CallControl;
+use agent::{AnswerCall, CallActor, CallActorArgs, SetupMedia};
+use kameo::actor::Spawn;
 
-use ringbuf::traits::Consumer;
+/// Default max call duration (seconds) before the watchdog force-hangups.
+/// 0 = disabled (LLM-driven hangup only). Overridable via config
+/// `voice_seat.max_call_secs`.
+const DEFAULT_MAX_CALL_SECS: u64 = 0;
 
-use crate::audio_dsp::OnAudio;
-use crate::call_core::{CallControl, control, register_call};
-use crate::io::{CALLS, CallState};
-use crate::orchestrator::{ChatMessage, MAX_HISTORY, turn_pipeline};
-use crate::voice_core::Config;
-
-/// Barge-in: cancel the in-flight turn + flush the TTS ringbuf.
-pub struct BargeIn;
-
-/// The two turn-lifecycle flags, always flipped together. [`begin`](Self::begin)
-/// / [`end`](Self::end) are the only writers, so the pair cannot drift; readers
-/// access whichever field matches their concern:
-/// - `tts_audio_active` — `io::write_frame`'s VAD echo-gate.
-/// - `turn_pending` — `orchestrator::wait_until_silent` (hangup/transfer drain).
-#[derive(Clone)]
-pub struct TurnFlags {
-    pub turn_pending: Arc<AtomicBool>,
-    pub tts_audio_active: Arc<AtomicBool>,
-}
-
-impl TurnFlags {
-    pub fn new() -> Self {
-        Self {
-            turn_pending: Arc::new(AtomicBool::new(false)),
-            tts_audio_active: Arc::new(AtomicBool::new(false)),
-        }
-    }
-
-    /// Mark a turn as in-progress (TTS fired, not yet idle). Sets BOTH flags.
-    pub fn begin(&self) {
-        self.turn_pending.store(true, Ordering::Relaxed);
-        self.tts_audio_active.store(true, Ordering::Relaxed);
-    }
-
-    /// Mark a turn as done (idle / barge-in / error). Clears BOTH flags.
-    pub fn end(&self) {
-        self.turn_pending.store(false, Ordering::Relaxed);
-        self.tts_audio_active.store(false, Ordering::Relaxed);
-    }
-}
-
-impl Default for TurnFlags {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// A finished turn's history entries, sent back from the background turn task
-/// so the actor (single-threaded mailbox) is the sole writer of conversation
-/// history.
-pub struct TurnDone {
-    pub user: Option<ChatMessage>,
-    pub assistant: Option<ChatMessage>,
-}
-
-/// One actor per call. Owns conversation + TTS session; its task lifetime is
-/// the call's async lifetime.
-pub struct CallActor {
-    uuid: String,
-    config: Option<Config>,
-    conversation: Mutex<Vec<ChatMessage>>,
-    llm: Option<crate::doubao_responses::DoubaoResponsesLlm>,
-    asr: Option<rig_core::providers::openai::TranscriptionModel>,
-    tts: Option<Arc<dyn crate::providers::TtsProvider>>,
-    turn_cancel: CancellationToken,
-    /// Turn-lifecycle flags (turn-pending + tts-audio-active). The two share
-    /// begin/end gating via [`TurnFlags::begin`]/[`TurnFlags::end`] but have
-    /// distinct readers — see [`TurnFlags`].
-    turn_flags: TurnFlags,
-    control: Arc<dyn CallControl>,
-    /// Receiver half of the per-call speech-segment channel. `take`n in
-    /// `on_start` and attached via `attach_stream` so the actor mailbox
-    /// consumes `StreamMessage<Vec<i16>>` items. `None` after `on_start`.
-    speech_rx: Option<tokio::sync::mpsc::Receiver<Vec<i16>>>,
-    /// Self-reference, stored in `on_start` so background turn tasks can
-    /// `tell(TurnDone)` back. `None` only before `on_start` runs.
-    actor_ref: Option<ActorRef<Self>>,
-}
-
-impl CallActor {
-    pub fn new(
-        uuid: String,
-        config: Option<Config>,
-        turn_flags: TurnFlags,
-        control: Arc<dyn CallControl>,
-        on_audio: OnAudio,
-        speech_rx: tokio::sync::mpsc::Receiver<Vec<i16>>,
-    ) -> Self {
-        // Build LLM provider using factory
-        let llm = config
-            .as_ref()
-            .and_then(|c| crate::providers::factory::build_llm_provider(&c.api).ok());
-
-        // Build ASR provider using factory (only if pipeline_mode is "asr_llm_tts")
-        let asr = config
-            .as_ref()
-            .filter(|c| c.api.pipeline_mode == "asr_llm_tts")
-            .and_then(|c| crate::providers::factory::build_transcription_provider(&c.api).ok());
-
-        // Build TTS provider using factory.
-        // `on_audio` pushes PCM into the call-wide ringbuf; `on_turn_end`
-        // clears turn_flags when a turn's audio stream goes idle.
-        let tts = {
-            let on_turn_end: crate::tts::OnTurnEnd = {
-                let flags = turn_flags.clone();
-                Box::new(move || flags.end())
-            };
-            config.as_ref().and_then(|c| {
-                crate::providers::factory::build_tts_provider(&c.api, &uuid, on_audio, on_turn_end)
-                    .ok()
-            })
-        };
-
-        let mut conversation = Vec::new();
-        if let Some(cfg) = config.as_ref()
-            && let Some(prompt) = cfg.system_prompt.as_ref()
-            && !prompt.is_empty()
-        {
-            conversation.push(ChatMessage::text("system", prompt.clone()));
-        }
-        Self {
-            uuid,
-            config,
-            conversation: Mutex::new(conversation),
-            llm,
-            asr,
-            tts,
-            turn_cancel: CancellationToken::new(),
-            turn_flags,
-            control,
-            speech_rx: Some(speech_rx),
-            actor_ref: None,
-        }
-    }
-
-    fn push_message(&self, msg: ChatMessage) {
-        let mut c = self.conversation.lock();
-        c.push(msg);
-        if c.len() > MAX_HISTORY {
-            let drop_n = c.len() - MAX_HISTORY;
-            c.drain(..drop_n);
-        }
-    }
-}
-
-impl Actor for CallActor {
-    type Args = Self;
-    type Error = PanicError;
-
-    async fn on_start(
-        mut state: Self::Args,
-        actor_ref: ActorRef<Self>,
-    ) -> Result<Self, Self::Error> {
-        state.actor_ref = Some(actor_ref.clone());
-        // Attach the per-call speech-segment channel as a stream. The media
-        // thread does a non-blocking `try_send` at end-of-speech; here we
-        // consume it through the actor mailbox as `StreamMessage<Vec<i16>>`
-        // — zero spawn per segment (replaces the old `runtime::spawn(tell)`).
-        if let Some(rx) = state.speech_rx.take() {
-            let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
-            actor_ref.attach_stream(stream, (), ());
-        }
-        // TTS providers are now initialized via factory functions.
-        // Volcano WebSocket TTS will connect lazily on first use.
-        // MIMO HTTP TTS doesn't need eager connection.
-        Ok(state)
-    }
-
-    async fn on_stop(
-        &mut self,
-        _actor_ref: WeakActorRef<Self>,
-        reason: ActorStopReason,
-    ) -> Result<(), Self::Error> {
-        // Kill any in-flight turn, then let actor state drop (which drops
-        // `tts` → VolcanoTtsProvider's inner session → WS Shutdown).
-        self.turn_cancel.cancel();
-        tracing::info!("CallActor stopped for {} ({:?})", self.uuid, reason);
-        Ok(())
-    }
-}
-
-impl Message<StreamMessage<Vec<i16>, (), ()>> for CallActor {
-    type Reply = ();
-
-    async fn handle(
-        &mut self,
-        msg: StreamMessage<Vec<i16>, (), ()>,
-        _ctx: &mut Context<Self, Self::Reply>,
-    ) {
-        // Only act on actual speech segments; ignore Started/Finished signals.
-        let StreamMessage::Next(audio) = msg else {
-            return;
-        };
-        if audio.is_empty() {
-            return;
-        }
-        // Arm a FRESH cancel token for this turn. The previous turn's token was
-        // cancelled by a BargeIn (or never, if it finished cleanly); without
-        // re-arming, every turn after the first barge-in would inherit the
-        // cancelled token and short-circuit at `cancel.is_cancelled()` in
-        // turn_pipeline (LLM/TTS skipped → call goes permanently deaf). Matches
-        // voice-call's per-turn `*http_cancel = CancellationToken::new()` +
-        // generation bump. A child token would also work, but a fresh token is
-        // simpler since the old one is dropped with the previous turn task.
-        self.turn_cancel = CancellationToken::new();
-        // Cancel any in-flight TTS from the previous turn + clear the ringbuf.
-        // This prevents audio overlap (old turn's TTS tail + new turn's TTS
-        // head mixing in the ringbuf) without blocking the mailbox.
-        if let Some(tts_provider) = &self.tts {
-            tts_provider.cancel();
-        }
-        if let Some(mut st) = crate::io::CALLS.get_mut(&self.uuid) {
-            let st = st.value_mut();
-            if let Some(cons) = st.tts_cons.as_mut() {
-                cons.clear();
-            }
-        }
-        tracing::info!(
-            "CallActor {}: speech segment received ({} samples), starting turn",
-            self.uuid,
-            audio.len()
-        );
-        // Run the turn IN-LINE (mailbox-sequential): the next SpeechSegment or
-        // BargeIn queues in the mailbox until this turn's LLM+tool work
-        // finishes. TTS itself is fire-and-forget (returns once `task_request`
-        // is sent), so the mailbox frees up during playback — a `BargeIn` is
-        // processed immediately and cancels the in-flight TTS via
-        // `cancel_current_turn` + `clear_tts`, giving near-instant barge-in.
-        // Mailbox serialization during LLM still prevents the "each new segment
-        // cancels the previous LLM call" storm from VAD splitting an utterance.
-        let cancel = self.turn_cancel.clone();
-        let llm = self.llm.clone();
-        let asr = self.asr.clone();
-        let tts = self.tts.clone();
-        let conv_snapshot = self.conversation.lock().clone();
-        let config = self.config.clone();
-        let uuid = self.uuid.clone();
-        let turn_flags = self.turn_flags.clone();
-        let control = Arc::clone(&self.control);
-        let Some(actor_ref) = self.actor_ref.clone() else {
-            tracing::error!("CallActor {}: no actor_ref (on_start not run?)", uuid);
-            return;
-        };
-        turn_pipeline(
-            uuid,
-            config,
-            conv_snapshot,
-            llm,
-            asr,
-            tts,
-            audio,
-            cancel,
-            turn_flags,
-            control,
-            actor_ref,
-        )
-        .await;
-    }
-}
-
-impl Message<BargeIn> for CallActor {
-    type Reply = ();
-
-    async fn handle(&mut self, _msg: BargeIn, _ctx: &mut Context<Self, Self::Reply>) {
-        self.turn_cancel.cancel();
-        self.turn_flags.end();
-        // Tell the TTS provider to cancel any in-flight synthesis
-        if let Some(tts_provider) = &self.tts {
-            tts_provider.cancel();
-        }
-        if let Some(mut s) = CALLS.get_mut(&self.uuid) {
-            s.value_mut().clear_tts();
-        }
-        tracing::info!("CallActor {}: barge-in (turn cancelled)", self.uuid);
-    }
-}
-
-impl Message<TurnDone> for CallActor {
-    type Reply = ();
-
-    async fn handle(&mut self, msg: TurnDone, _ctx: &mut Context<Self, Self::Reply>) {
-        if let Some(u) = msg.user {
-            self.push_message(u);
-        }
-        if let Some(a) = msg.assistant {
-            self.push_message(a);
-        }
-    }
-}
-
-// ── Module entry points (kept compatible with lib.rs) ───────────────────
-
-pub fn start_runtime() {
-    let _ = crate::runtime::start();
-}
-
-pub fn stop_runtime() {
-    crate::runtime::stop();
-}
-
-/// Initialize per-call state + spawn the CallActor.
+/// Launch the per-call `CallActor` on the module's tokio runtime.
 ///
-/// Idempotent: a no-op if `uuid` is already in [`CALLS`].
-pub fn init_call(uuid: &str, codec_rate: u32) -> Result<()> {
-    // Serialize init: `outgoing_channel` (originate thread) and the first
-    // `write_frame` (media thread) can both call init_call for the same UUID
-    // at ~the same instant. A `contains_key` + `insert` pair is a TOCTOU race
-    // that spawns two CallActors + two TTS WebSockets (one orphaned, leaked).
-    // The init lock makes the check-and-insert atomic. Held only during init
-    // (fast relative to call lifetime); CallState lookups use CALLS directly.
-    use std::sync::Mutex as StdMutex;
-    static INIT_LOCK: std::sync::LazyLock<StdMutex<()>> =
-        std::sync::LazyLock::new(|| StdMutex::new(()));
-    // Ignore poison: if a prior init panicked mid-init, the guard is still
-    // usable (we only need mutual exclusion, not lock-internal invariants).
-    // Using `.unwrap()` would poison-chain every subsequent call — one bad
-    // init would break ALL future calls, not just the one that panicked.
-    let _guard = INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+/// `speech_rx` is the speech-signal receiver (finished turns + barge-in from
+/// the FS media thread); `tts_tx` is the TTS channel sender (drain_speech_events
+/// pushes chunks directly to the FS media bug). Both channel ends are owned by
+/// the actor; the other ends are held by the FS media-bug handler.
+pub fn spawn_call_actor(
+    uuid: String,
+    _channel_name: String,
+    speech_rx: tokio::sync::mpsc::Receiver<agent::speech::SpeechSignal>,
+    tts_tx: tokio::sync::mpsc::Sender<voice_core::TtsSignal>,
+    ai_speaking: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    paused: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    params: agent::CallParams,
+) {
+    let Some(config) = crate::config::get() else {
+        fswtch::log_error(
+            "ai_agent_seat",
+            format!("call {}: AI config not loaded — actor launch skipped", uuid),
+        );
+        return;
+    };
 
-    if CALLS.contains_key(uuid) {
-        return Ok(());
-    }
-    let config = crate::config::get();
-    let mut state = CallState::new(uuid.to_string(), codec_rate, config.clone())?;
-    // Share the turn-lifecycle flags between CallState (media thread) +
-    // CallActor.
-    let turn_flags = state.turn_flags.clone();
+    let control: Arc<dyn CallControl> = Arc::new(crate::control::FfiControl);
+    let watchdog_uuid = uuid.clone();
 
-    // ── Media plumbing ────────────────────────────────────────────────
-    // SPSC ringbuf for TTS PCM: the TTS driver loop owns the `Producer`
-    // (via `on_audio`), `read_frame` owns the `Consumer` (stored in
-    // CallState). 160000 samples = 20 s at 8 kHz headroom — must be large
-    // enough for the longest TTS sentence (5-10s) plus buffering margin.
-    // `push_slice` silently drops samples on overflow, so undersizing causes
-    // audio gaps ("漏音").
-    //
-    // We use the `Direct` wrappers (`ringbuf::Prod` / `ringbuf::Cons`) on an
-    // `Arc<HeapRb<i16>>` rather than `HeapRb::split()` (which yields the
-    // `Caching` wrappers). `Direct` is `Send + Sync` — required because
-    // `CallState` lives in a global `DashMap` `static` — while `Caching`
-    // uses `Cell` caches and is `!Sync`. The caches are unnecessary for our
-    // SPSC pattern.
-    let rb = std::sync::Arc::new(ringbuf::HeapRb::<i16>::new(160000));
-    let mut tts_prod = ringbuf::Prod::new(rb.clone());
-    let tts_cons = ringbuf::Cons::new(rb);
-    // `on_audio` is handed to the Volcano session; the driver loop calls it
-    // with each PCM chunk, pushing directly into the ringbuf — no forwarder.
-    let on_audio: OnAudio = Box::new(move |chunk| {
-        tts_prod.push_slice(chunk);
+    // Spawn the CallActor on the tokio runtime. AnswerCall creates the
+    // orchestrator; SetupMedia wires tts_tx + speech_rx and spawns the
+    // drain-speech-events task. An unbounded mailbox preserves the old actix
+    // `do_send` non-blocking semantics. kameo processes `on_start` (which
+    // registers the actor under its uuid) before these externally-sent
+    // messages, so the registry is populated before AnswerCall is handled.
+    crate::runtime::spawn(async move {
+        let actor_ref = CallActor::spawn_with_mailbox(
+            CallActorArgs {
+                uuid: uuid.clone(),
+                config,
+                control,
+                params,
+            },
+            kameo::mailbox::unbounded(),
+        );
+        let _ = actor_ref
+            .tell(AnswerCall {
+                uuid: uuid.clone(),
+                ai_speaking: ai_speaking.clone(),
+                paused: paused.clone(),
+                tts_tx: tts_tx.clone(),
+            })
+            .await;
+        let _ = actor_ref
+            .tell(SetupMedia {
+                speech_rx,
+                tts_tx,
+                ai_speaking,
+            })
+            .await;
+        fswtch::log_info(
+            "ai_agent_seat",
+            format!(
+                "CallActor launched for {} (AnswerCall + SetupMedia dispatched)",
+                uuid
+            ),
+        );
     });
 
-    // Per-call speech-segment channel: `write_frame` `try_send`s here at
-    // end-of-speech; the CallActor consumes it via `attach_stream`. Replaces
-    // the old per-segment `runtime::spawn(tell)`.
-    let (speech_tx, speech_rx) = tokio::sync::mpsc::channel::<Vec<i16>>(8);
+    // Control-plane watchdog: optional max call duration. 0 = disabled
+    // (LLM-driven hangup via tools is the primary teardown path). Routes
+    // through FfiControl (same path the real actor's control ops use).
+    let max_call_secs = crate::config::get()
+        .map(|c| c.voice_seat.max_call_secs)
+        .unwrap_or(DEFAULT_MAX_CALL_SECS);
+    if max_call_secs == 0 {
+        fswtch::log_info(
+            "ai_agent_seat",
+            format!(
+                "watchdog disabled for {watchdog_uuid} (max_call_secs=0, LLM-driven hangup only)"
+            ),
+        );
+        return;
+    }
+    let control: Arc<dyn CallControl> = Arc::new(crate::control::FfiControl);
+    crate::runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(max_call_secs)).await;
+        match control.hangup(&watchdog_uuid).await {
+            Ok(()) => fswtch::log_info(
+                "ai_agent_seat",
+                format!("watchdog: auto-hangup {watchdog_uuid} after {max_call_secs}s"),
+            ),
+            Err(e) => fswtch::log_debug(
+                "ai_agent_seat",
+                format!("watchdog: hangup {watchdog_uuid} no-op ({e})"),
+            ),
+        }
+    });
+}
 
-    // Wire the consumer + sender into CallState before it lands in CALLS.
-    state.tts_cons = Some(tts_cons);
-    state.speech_tx = Some(speech_tx);
+/// Initialize per-call state for a new endpoint leg: build the TTS + speech
+/// channels + `ai_speaking` flag, construct `CallState` (VadBug + TTS
+/// accumulator + speech collector), insert into `io::CALLS`, and spawn the
+/// `CallActor` with the channel ends it needs.
+///
+/// Called from `io::outgoing_channel`. The `INIT_LOCK` serializes the
+/// `contains_key` + `insert` pair so a race between `outgoing_channel` and the
+/// first `write_frame` (both can call this) can't spawn two CallActors + two
+/// TTS pipelines for one uuid (one would leak).
+pub fn init_call(
+    uuid: &str,
+    session: fswtch::Session,
+    params: agent::CallParams,
+) -> anyhow::Result<()> {
+    use std::sync::Mutex as StdMutex;
+    static INIT_LOCK: StdMutex<()> = StdMutex::new(());
+    let _guard = INIT_LOCK.lock().unwrap_or_else(|p| p.into_inner());
 
-    let actor = CallActor::new(
+    if crate::io::CALLS.contains_key(uuid) {
+        return Ok(()); // already initialized — outgoing_channel won the race
+    }
+
+    // TTS channel: drain_speech_events (producer, tokio worker) → read_frame
+    // (consumer, FS media thread) via try_recv.
+    let (tts_tx, tts_rx) = tokio::sync::mpsc::channel::<voice_core::TtsSignal>(64);
+    // Speech-signal channel: write_frame (producer, FS media thread) →
+    // CallActor's drain task (consumer, tokio worker).
+    let (speech_tx, speech_rx) = tokio::sync::mpsc::channel::<agent::speech::SpeechSignal>(16);
+    let ai_speaking = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    // Shared paused flag: set true during attended transfer to suppress VAD +
+    // TTS injection in CallState; set false on failure recovery. Same pattern
+    // as ai_speaking — created here, cloned into CallState and the actor
+    // (via the AnswerCall message).
+    let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
+
+    // Config-derived VAD + TTS params (same extraction as mod_voice_seat's
+    // voice_seat app). Falls back to defaults if config not loaded.
+    let (fade_out_ms, vad_cfg, min_speech_rms, tts_buffer_secs, tts_resample_quality, pre_roll_ms, aec_cfg) =
+        crate::config::get()
+            .map(|c| {
+                // Per-call overrides: aec_* channel vars (no app data — endpoint
+                // is a bridge target). Reuses apply_param (same names as conf.xml).
+                let mut cfg = (*c).clone();
+                let chan = session.channel();
+                let read_var = |name: &str| -> Option<String> {
+                    chan.as_ref()
+                        .and_then(|ch| ch.variable(name).ok().flatten())
+                };
+                cfg.apply_call_overrides(None, read_var);
+                let fade = cfg.audio.fade_out_ms;
+                let min_rms = cfg.vad.min_speech_rms;
+                let v = &cfg.vad;
+                let mv = crate::aec_vad::vad::VadConfig {
+                    speech_threshold: v.speech_threshold,
+                    silence_timeout_ms: v.silence_timeout_ms as f32,
+                    idle_silence_ms: v.idle_silence_ms as f32,
+                    sample_rate: 16000,
+                    min_speech_rms: min_rms,
+                    speech_onset_ms: v.speech_onset_ms,
+                };
+                (
+                    fade,
+                    mv,
+                    min_rms,
+                    cfg.voice_seat.tts_buffer_secs,
+                    cfg.voice_seat.tts_resample_quality,
+                    v.pre_roll_ms,
+                    cfg.aec,
+                )
+            })
+            .unwrap_or_else(|| {
+                (
+                    200,
+                    crate::aec_vad::vad::VadConfig::default(),
+                    0.01,
+                    voice_core::config::VoiceSeatConfig::default().tts_buffer_secs,
+                    voice_core::config::VoiceSeatConfig::default().tts_resample_quality,
+                    voice_core::config::VadConfig::default().pre_roll_ms,
+                    voice_core::config::AecConfig::default(),
+                )
+            });
+
+    let (_uuid_again, channel_name) = crate::aec_vad::get_channel_info(session);
+    let state = crate::io::CallState::new(
+        session,
         uuid.to_string(),
-        config,
-        turn_flags,
-        control(),
-        on_audio,
-        speech_rx,
+        channel_name.clone(),
+        tts_rx,
+        speech_tx,
+        fade_out_ms,
+        vad_cfg,
+        min_speech_rms,
+        tts_buffer_secs,
+        tts_resample_quality,
+        pre_roll_ms,
+        ai_speaking.clone(),
+        paused.clone(),
+        aec_cfg,
     );
-    // `CallActor::spawn` internally `tokio::spawn`s the actor task, which
-    // requires a tokio runtime context. `init_call` runs on the FS media
-    // thread (no runtime), so enter the module runtime's context first.
-    let actor_ref = match crate::runtime::handle() {
-        Some(handle) => {
-            let _guard = handle.enter();
-            CallActor::spawn(actor)
-        }
-        None => {
-            return Err(anyhow::anyhow!(
-                "no tokio runtime (start_runtime not called?)"
-            ));
-        }
-    };
-    state.actor = Some(actor_ref);
-    CALLS.insert(uuid.to_string(), state);
-    register_call(uuid);
+    crate::io::CALLS.insert(uuid.to_string(), state);
+
+    spawn_call_actor(
+        uuid.to_string(),
+        channel_name,
+        speech_rx,
+        tts_tx,
+        ai_speaking,
+        paused.clone(),
+        params,
+    );
     Ok(())
 }
