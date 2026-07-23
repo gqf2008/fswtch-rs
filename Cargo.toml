@@ -36,8 +36,16 @@ base64 = "0.22"
 workspace = true
 
 [workspace]
-members = ["crates/fswtch-vad"]
+members = [
+    "crates/fswtch-vad",
+    "crates/fswtch",
+    "crates/fswtch-sys",
+    "crates/fswtch-src",
+]
 resolver = "3"
+
+[patch."https://github.com/gqf2008/fswtch-rs"]
+fswtch = { path = "crates/fswtch" }
 
 [workspace.package]
 version = "0.5.0"
