@@ -5,12 +5,12 @@
 //!
 //! aha/tiny-cpm's `detect_frame` returns `Some` only when an utterance *ends*; the onset crossing
 //! (voice frames first reach the minimum) is silently swallowed. The first port of this crate
-//! tried to surface onset as `SpeechStart` but kept aha's intertwined "run model + decide endpoint
+//! tried to surface onset as `SpeechStarted` but kept aha's intertwined "run model + decide endpoint
 //! + enqueue one event" structure, which had two flaws (both flagged in review):
 //!
 //! 1. **`end_silence_ratio` / `look_back_frames` were dead parameters.** A 400-sample frame yields
 //!    exactly one fbank prediction (`snip_edges`, 25 ms frame length, 10 ms shift). So the in-speech
-//!    look-back window was always full of voice → `silence_ratio` was always 0 → `SpeechEnd` never
+//!    look-back window was always full of voice → `silence_ratio` was always 0 → `SpeechEnded` never
 //!    fired there. Instead it fired in the *non-voice* branch the instant a single non-voice frame
 //!    arrived — any 25 ms dip mid-sentence split one utterance into two.
 //! 2. **The drain loop in the README re-ran model inference.** `detect_frame` returned `Option`,
@@ -26,13 +26,13 @@
 //!   *ratio* gate, and `min_voice_frames` as the onset gate. Fully unit-testable without weights.
 //! - [`FireRedVad`] — owns the model + an [`EndpointDetector`]. `detect_frame` runs inference **once**
 //!   per call to get the frame's voice probability, feeds it to the detector, and only when the
-//!   detector reports `SpeechEnd` does it splice the accumulated PCM into a [`SpeechClip`].
+//!   detector reports `SpeechEnded` does it splice the accumulated PCM into a [`SpeechClip`].
 //!
 //! ## Configuration & latency
 //!
 //! aha hard-codes the tuning; those are lifted into the public [`VadParams`]. With the stream VAD's
 //! 25 ms frame cadence (one `detect_frame` call consumes a 400-sample / 25 ms window), the default
-//! `min_voice_frames = 8` ⇒ `SpeechStart` latency ≈ **200 ms**, sized for barge-in.
+//! `min_voice_frames = 8` ⇒ `SpeechStarted` latency ≈ **200 ms**, sized for barge-in.
 //!
 //! ## Device
 //!
@@ -54,17 +54,17 @@ use crate::{
 
 /// An event emitted by [`FireRedVad::detect_frame`].
 ///
-/// `SpeechStart` and `SpeechEnd` are **facts**, not decisions: whether a `SpeechStart` is treated
+/// `SpeechStarted` and `SpeechEnded` are **facts**, not decisions: whether a `SpeechStarted` is treated
 /// as a barge-in depends on whether the consumer is currently playing TTS, dialogue state, etc.
 /// That judgment belongs to the caller, not to the VAD.
 #[derive(Debug)]
 pub enum VadEvent {
     /// A long-enough run of speech just began (`min_voice_frames` consecutive voice frames first
     /// reached). Fires once per utterance, at the onset.
-    SpeechStart,
+    SpeechStarted,
     /// The utterance ended (trailing-silence ratio crossed `end_silence_ratio`). Carries the full
     /// segment PCM (16 kHz mono `i16`), from the utterance's first frame to its last.
-    SpeechEnd(SpeechClip),
+    SpeechEnded(SpeechClip),
 }
 
 /// A detected speech segment: 16 kHz mono `i16` PCM.
@@ -76,25 +76,25 @@ pub struct SpeechClip {
 /// Tunable onset/endpoint parameters. aha's hard-coded defaults are exposed as [`VadParams::default`].
 ///
 /// `min_voice_frames` is the central knob: it sets both how long speech must persist before
-/// [`VadEvent::SpeechStart`] fires (barge-in latency) and the minimum slice a `SpeechEnd` carries.
+/// [`VadEvent::SpeechStarted`] fires (barge-in latency) and the minimum slice a `SpeechEnded` carries.
 /// Lower = faster / more trigger-happy; higher = more stable / slower. With the 25 ms frame
 /// cadence, the default 8 frames ≈ 200 ms (tuned for barge-in; aha's stream default is 30).
 ///
-/// `look_back_frames` / `end_silence_ratio` together gate `SpeechEnd`: once speech is established,
-/// `SpeechEnd` fires only when the trailing `look_back_frames` window is at least
+/// `look_back_frames` / `end_silence_ratio` together gate `SpeechEnded`: once speech is established,
+/// `SpeechEnded` fires only when the trailing `look_back_frames` window is at least
 /// `end_silence_ratio` silent. This makes a single 25 ms dip mid-utterance *not* split it.
 #[derive(Debug, Clone)]
 pub struct VadParams {
     /// Per-frame probability above which the frame counts as voice. Default `0.5`
     /// (aha's `speech_threshold` for the stream config).
     pub threshold: f32,
-    /// How many consecutive voice frames to accumulate before emitting [`VadEvent::SpeechStart`].
+    /// How many consecutive voice frames to accumulate before emitting [`VadEvent::SpeechStarted`].
     /// Default `8` (~200 ms at 25 ms/frame). Must be > 0. Independent of `look_back_frames`.
     pub min_voice_frames: usize,
     /// Trailing window size (in frames) inspected to decide whether speech just ended.
     /// Default `15` (~375 ms). Must be > 0. Independent of `min_voice_frames`.
     pub look_back_frames: usize,
-    /// `SpeechEnd` fires when the look-back window's silence ratio reaches this value.
+    /// `SpeechEnded` fires when the look-back window's silence ratio reaches this value.
     /// Default `0.8` — i.e. ≥ 80 % of the trailing window must be silent.
     pub end_silence_ratio: f32,
 }
@@ -154,11 +154,11 @@ pub(crate) enum VadEndpointEvent {
     ///   `min_voice_frames` ≥ `voice_run`, so the full run is available.
     /// - `window_seed`: `min(voice_run, look_back_frames)`, the number of voice flags seeded into
     ///   the look-back window. Capped because the window's capacity is `look_back_frames`.
-    SpeechStart {
+    SpeechStarted {
         onset_frames: usize,
         window_seed: usize,
     },
-    SpeechEnd,
+    SpeechEnded,
 }
 
 /// Pure-Rust streaming endpoint detector: feeds one voice probability per frame and emits
@@ -166,16 +166,16 @@ pub(crate) enum VadEndpointEvent {
 /// is fully unit-testable without model weights and can be reused behind any scorer.
 ///
 /// Semantics (per [`VadParams`]):
-/// - **Onset** (`→ SpeechStart`): once `min_voice_frames` consecutive voice frames accumulate, the
+/// - **Onset** (`→ SpeechStarted`): once `min_voice_frames` consecutive voice frames accumulate, the
 ///   utterance begins. Fires exactly once per utterance.
-/// - **Endpoint** (`→ SpeechEnd`): once established, fires when the trailing `look_back_frames`
+/// - **Endpoint** (`→ SpeechEnded`): once established, fires when the trailing `look_back_frames`
 ///   window is at least `end_silence_ratio` silent. A lone non-voice frame mid-speech does **not**
 ///   end the utterance (its look-back window is still mostly voice).
 pub struct EndpointDetector {
     params: VadParams,
     in_speech: bool,
     /// Consecutive voice-frame run length during onset (reset to 0 on a non-voice frame before
-    /// `SpeechStart` fires).
+    /// `SpeechStarted` fires).
     voice_run: usize,
     /// Ring buffer of the last `look_back_frames` per-frame voice flags (1 = voice, 0 = silence),
     /// used to compute the trailing silence ratio after speech is established.
@@ -210,7 +210,7 @@ impl EndpointDetector {
                     self.in_speech = true;
                     // Seed the look-back window with the voice run that just satisfied onset — up to
                     // the window capacity. Without this the window would hold only 1 voice flag, so a
-                    // few silent frames right after onset would falsely trip SpeechEnd (the run's
+                    // few silent frames right after onset would falsely trip SpeechEnded (the run's
                     // history is evidence the speaker is talking, not a single frame).
                     self.recent.clear();
                     self.recent_voice = 0;
@@ -222,7 +222,7 @@ impl EndpointDetector {
                     // onset frame to the clip. The pre-roll ring (capacity min_voice_frames) holds
                     // them all. (A prior version reused the capped `window_seed` here, which dropped
                     // voice_run - look_back_frames frames from the clip under default 30/15 params.)
-                    events.push(VadEndpointEvent::SpeechStart {
+                    events.push(VadEndpointEvent::SpeechStarted {
                         onset_frames: self.voice_run,
                         window_seed,
                     });
@@ -240,7 +240,7 @@ impl EndpointDetector {
                 self.in_speech = false;
                 self.recent.clear();
                 self.recent_voice = 0;
-                events.push(VadEndpointEvent::SpeechEnd);
+                events.push(VadEndpointEvent::SpeechEnded);
             }
         }
         events
@@ -278,13 +278,13 @@ pub struct FireRedVad {
     /// The pure-Rust endpoint state machine, fed one voice probability per frame.
     endpoint: EndpointDetector,
     /// Accumulated f32 PCM ([-1,1]) for the utterance currently in progress, spliced into a
-    /// [`SpeechClip`] on `SpeechEnd`. Onset audio (the `min_voice_frames` frames that preceded
-    /// `SpeechStart`) is prepended from [`preroll`] when `SpeechStart` fires, so the clip spans the
+    /// [`SpeechClip`] on `SpeechEnded`. Onset audio (the `min_voice_frames` frames that preceded
+    /// `SpeechStarted`) is prepended from [`preroll`] when `SpeechStarted` fires, so the clip spans the
     /// utterance's true first frame (not the moment onset crossed).
     speech_audio: Vec<f32>,
     /// Ring buffer of recent model-frame PCM (one entry per 400-sample frame), capacity
     /// `min_voice_frames`. Holds the onset run so it can be prepended to `speech_audio` on
-    /// `SpeechStart` — without this, the first ~200 ms of every utterance would be dropped.
+    /// `SpeechStarted` — without this, the first ~200 ms of every utterance would be dropped.
     preroll: VecDeque<Vec<f32>>,
     /// Leftover PCM samples below one model frame, carried across `detect_frame` calls so callers
     /// can feed arbitrary-length buffers (e.g. FreeSWITCH's 320-sample / 20 ms frames).
@@ -373,9 +373,9 @@ impl FireRedVad {
     }
 
     /// Scores one 400-sample frame and runs one endpoint step. The frame's PCM is appended to
-    /// `speech_audio` for the duration of an utterance (drained into the `SpeechEnd` clip).
+    /// `speech_audio` for the duration of an utterance (drained into the `SpeechEnded` clip).
     fn detect_one_tensor_frame(&mut self, audio_frame: &Tensor) -> Result<Vec<VadEvent>> {
-        // Track the frame's f32 samples for SpeechEnd splicing (independent of the model path).
+        // Track the frame's f32 samples for SpeechEnded splicing (independent of the model path).
         let frame_f32: Vec<f32> = audio_frame.to_vec1::<f32>()?;
         // affine(32768) to the i16-scale the FSMN frontend expects (mirrors aha's detect_frame).
         let wave_tensor = audio_frame.affine(32768.0, 0.0)?;
@@ -391,7 +391,7 @@ impl FireRedVad {
         let prob = probs.mean_all()?.to_scalar::<f32>()?;
 
         // Record this frame in the pre-roll ring (capacity min_voice_frames) regardless of state,
-        // so the onset run is recoverable when SpeechStart fires.
+        // so the onset run is recoverable when SpeechStarted fires.
         push_preroll(&mut self.preroll, &frame_f32);
 
         let mut out = Vec::new();
@@ -399,7 +399,7 @@ impl FireRedVad {
         let mut ended = false;
         for ev in self.endpoint.step(prob) {
             match ev {
-                VadEndpointEvent::SpeechStart {
+                VadEndpointEvent::SpeechStarted {
                     onset_frames,
                     window_seed: _,
                 } => {
@@ -407,10 +407,10 @@ impl FireRedVad {
                     // utterance's true first frame. The triggering frame is the newest preroll entry,
                     // so it is included here too.
                     self.speech_audio = prepend_onset(&self.preroll, onset_frames);
-                    out.push(VadEvent::SpeechStart);
+                    out.push(VadEvent::SpeechStarted);
                     started_this_call = true;
                 }
-                VadEndpointEvent::SpeechEnd => {
+                VadEndpointEvent::SpeechEnded => {
                     // The end frame must be in the clip. If Start fired this same call it already
                     // included the current frame via prepend; otherwise the current frame hasn't
                     // been appended yet (the ongoing-append runs after this loop).
@@ -422,13 +422,13 @@ impl FireRedVad {
                         .iter()
                         .map(|&s| (s * 32768.0).round().clamp(-32768.0, 32767.0) as i16)
                         .collect();
-                    out.push(VadEvent::SpeechEnd(SpeechClip { samples }));
+                    out.push(VadEvent::SpeechEnded(SpeechClip { samples }));
                     self.speech_audio.clear();
                     ended = true;
                 }
             }
         }
-        // Ongoing speech (no Start/End this call): append the frame so the eventual SpeechEnd clip
+        // Ongoing speech (no Start/End this call): append the frame so the eventual SpeechEnded clip
         // spans the whole utterance. Start's prepend already holds the triggering frame, and End
         // captures its own frame above, so this only covers the middle frames.
         if self.endpoint.in_speech && !ended && !started_this_call {
@@ -477,7 +477,7 @@ impl FireRedVad {
 
     /// Whole-file segment detection (offline). Runs the DFSMN over the full fbank in chunks (or one
     /// shot if shorter than `chunk_max_frame`) and returns `(start_s, end_s)` segments. This path
-    /// does NOT emit `SpeechStart`/`SpeechEnd` events — it uses aha's postprocessor directly.
+    /// does NOT emit `SpeechStarted`/`SpeechEnded` events — it uses aha's postprocessor directly.
     pub fn detect_file(&self, audio_path: &str) -> Result<Vec<(f32, f32)>> {
         let (feats, dur) = self.audio_feat.extract_file(audio_path, &self.device)?;
         let n_frames = feats.dim(0)?;
@@ -543,7 +543,7 @@ fn get_device(device: Option<&Device>) -> Device {
 }
 
 /// Pushes one model frame's f32 samples onto the pre-roll ring, evicting the oldest when at
-/// capacity (`min_voice_frames`). Held so [`FireRedVad`] can prepend the onset run on `SpeechStart`.
+/// capacity (`min_voice_frames`). Held so [`FireRedVad`] can prepend the onset run on `SpeechStarted`.
 fn push_preroll(ring: &mut VecDeque<Vec<f32>>, frame: &[f32]) {
     if ring.len() == ring.capacity() && ring.capacity() > 0 {
         ring.pop_front();
@@ -551,7 +551,7 @@ fn push_preroll(ring: &mut VecDeque<Vec<f32>>, frame: &[f32]) {
     ring.push_back(frame.to_vec());
 }
 
-/// Builds the `speech_audio` seed for a `SpeechStart`: takes the last `onset_frames` entries from
+/// Builds the `speech_audio` seed for a `SpeechStarted`: takes the last `onset_frames` entries from
 /// the pre-roll ring (the onset voice run, oldest→newest) and flattens them into one PCM buffer.
 /// `onset_frames` is clamped to the ring length defensively (it equals the uncapped `voice_run`,
 /// which is ≤ the ring capacity `min_voice_frames`, so the clamp is a no-op in practice).
@@ -641,7 +641,7 @@ mod tests {
         assert!(VadParams::default().validate().is_ok());
     }
 
-    /// Voice run crosses `min_voice_frames` → exactly one `SpeechStart`, and not before. The event
+    /// Voice run crosses `min_voice_frames` → exactly one `SpeechStarted`, and not before. The event
     /// carries `onset_frames = min(voice_run, look_back_frames)` (here 3 vs 2 ⇒ 2).
     #[test]
     fn endpoint_onset_fires_once_at_threshold() {
@@ -654,12 +654,12 @@ mod tests {
         // Two voice frames: no start yet.
         assert!(d.step(0.9).is_empty());
         assert!(d.step(0.9).is_empty());
-        // Third voice frame: SpeechStart. onset_frames = full voice_run (3, uncapped) so the clip
+        // Third voice frame: SpeechStarted. onset_frames = full voice_run (3, uncapped) so the clip
         // recovers all 3 onset frames; window_seed = min(3, look_back=2) = 2 for the look-back ring.
         let ev = d.step(0.9);
         assert_eq!(
             ev,
-            vec![VadEndpointEvent::SpeechStart {
+            vec![VadEndpointEvent::SpeechStarted {
                 onset_frames: 3,
                 window_seed: 2,
             }]
@@ -685,7 +685,7 @@ mod tests {
         let ev = d.step(0.9); // length 3 → start
         assert_eq!(
             ev,
-            vec![VadEndpointEvent::SpeechStart {
+            vec![VadEndpointEvent::SpeechStarted {
                 onset_frames: 3,
                 window_seed: 2,
             }]
@@ -706,7 +706,7 @@ mod tests {
         d.step(0.9);
         assert_eq!(
             d.step(0.9),
-            vec![VadEndpointEvent::SpeechStart {
+            vec![VadEndpointEvent::SpeechStarted {
                 onset_frames: 2,
                 window_seed: 2,
             }]
@@ -721,7 +721,7 @@ mod tests {
     }
 
     /// Regression for the window-seed bug: right after onset, a short run of silence must NOT trip
-    /// SpeechEnd prematurely. Before the seed fix the window held only 1 voice flag, so 4 silent
+    /// SpeechEnded prematurely. Before the seed fix the window held only 1 voice flag, so 4 silent
     /// frames (100 ms) ended a 375 ms-window utterance. Now the seed is min(voice_run, look_back).
     #[test]
     fn endpoint_silence_right_after_onset_does_not_end_prematurely() {
@@ -737,7 +737,7 @@ mod tests {
         d.step(0.9);
         assert_eq!(
             d.step(0.9),
-            vec![VadEndpointEvent::SpeechStart {
+            vec![VadEndpointEvent::SpeechStarted {
                 onset_frames: 3,
                 window_seed: 3,
             }]
@@ -750,7 +750,7 @@ mod tests {
         );
     }
 
-    /// Once the look-back window reaches the silence ratio, SpeechEnd fires.
+    /// Once the look-back window reaches the silence ratio, SpeechEnded fires.
     #[test]
     fn endpoint_ends_on_sustained_silence() {
         let mut d = EndpointDetector::new(VadParams {
@@ -763,7 +763,7 @@ mod tests {
         d.step(0.9);
         assert_eq!(
             d.step(0.9),
-            vec![VadEndpointEvent::SpeechStart {
+            vec![VadEndpointEvent::SpeechStarted {
                 onset_frames: 2,
                 window_seed: 2,
             }]
@@ -774,7 +774,7 @@ mod tests {
         d.step(0.1);
         d.step(0.1);
         let ev = d.step(0.1);
-        assert_eq!(ev, vec![VadEndpointEvent::SpeechEnd]);
+        assert_eq!(ev, vec![VadEndpointEvent::SpeechEnded]);
         assert!(!d.in_speech);
     }
 
@@ -803,7 +803,7 @@ mod tests {
     }
 
     /// The pre-roll ring holds the last `capacity` frames FIFO, so the onset run is fully
-    /// recoverable when SpeechStart fires. This underpins the Critical-A fix (SpeechEnd clips must
+    /// recoverable when SpeechStarted fires. This underpins the Critical-A fix (SpeechEnded clips must
     /// include onset audio). Full FireRedVad-level verification needs real weights; this covers the
     /// data structure in isolation.
     #[test]
@@ -837,7 +837,7 @@ mod tests {
         }
         assert_eq!(
             d.step(0.9),
-            vec![VadEndpointEvent::SpeechStart {
+            vec![VadEndpointEvent::SpeechStarted {
                 onset_frames: 10,
                 window_seed: 3,
             }]

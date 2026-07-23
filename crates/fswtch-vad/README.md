@@ -12,21 +12,21 @@ itself was ported from [`aha`](https://github.com/jhqxxx/aha).
 Frame-by-frame endpoint detection over 16 kHz mono PCM. Each call to
 [`FireRedVad::detect_frame`](src/vad.rs) returns the next [`VadEvent`], if any:
 
-- **`SpeechStart`** — a long-enough run of speech just began (voice frames first reached
+- **`SpeechStarted`** — a long-enough run of speech just began (voice frames first reached
   `min_voice_frames`). Fires at the *onset*, not when speech ends.
-- **`SpeechEnd(SpeechClip)`** — the utterance ended (trailing-silence ratio crossed
+- **`SpeechEnded(SpeechClip)`** — the utterance ended (trailing-silence ratio crossed
   `end_silence_ratio`). Carries the full segment PCM.
 
-These are **facts, not decisions.** Whether a `SpeechStart` is a barge-in depends on whether the
+These are **facts, not decisions.** Whether a `SpeechStarted` is a barge-in depends on whether the
 consumer is currently playing TTS, dialogue state, etc. — that judgment belongs to the caller
 (e.g. `ai-agent-seat`), not here.
 
 ```text
 user starts talking
   → [] … []                          (voice frames accumulating, < min_voice_frames)
-  → [SpeechStart]                    (onset: min_voice_frames reached)
+  → [SpeechStarted]                    (onset: min_voice_frames reached)
   → [] … []                          (user keeps talking)
-  → [SpeechEnd(SpeechClip)]          (trailing silence crosses end_silence_ratio)
+  → [SpeechEnded(SpeechClip)]          (trailing silence crosses end_silence_ratio)
 ```
 
 ## Scope & non-goals
@@ -47,7 +47,7 @@ user starts talking
 ```rust
 use fswtch_vad::{FireRedVad, VadEvent, VadParams};
 
-// Default onset gate is tuned for barge-in (min_voice_frames=8 ⇒ ~200 ms SpeechStart latency;
+// Default onset gate is tuned for barge-in (min_voice_frames=8 ⇒ ~200 ms SpeechStarted latency;
 // aha's stream default is 30). Override onset/endpoint latency via VadParams.
 let mut vad = FireRedVad::new("/path/to/FireRedVAD-Stream-VAD")?;
 
@@ -56,8 +56,8 @@ let mut vad = FireRedVad::new("/path/to/FireRedVAD-Stream-VAD")?;
 let frame: [i16; 320] = /* … from mic / RTP / file … */;
 for ev in vad.detect_frame(&frame)? {
     match ev {
-        VadEvent::SpeechStart => { /* downstream decides: barge-in? */ }
-        VadEvent::SpeechEnd(clip) => { /* clip.samples → ASR/LLM */ }
+        VadEvent::SpeechStarted => { /* downstream decides: barge-in? */ }
+        VadEvent::SpeechEnded(clip) => { /* clip.samples → ASR/LLM */ }
     }
 }
 ```
@@ -74,7 +74,7 @@ Streaming entry points for non-16 kHz / non-mono / raw-byte input:
 ## Porting lineage
 
 Model math (`model.rs`, `processor.rs`, `config.rs`) is verbatim from aha/tiny-cpm. The `vad.rs`
-framing loop is extended to surface the onset crossing as `SpeechStart` — aha/tiny-cpm's
+framing loop is extended to surface the onset crossing as `SpeechStarted` — aha/tiny-cpm's
 `detect_frame` silently returned `None` there (it only reported utterance *end*). Shared helpers
 (`conv.rs`, `tensor_utils.rs`, `audio.rs`) are vendored from aha's `common/modules.rs` and
 `utils/{tensor_utils,audio_utils}.rs`, trimmed to only what FireRedVAD reaches.

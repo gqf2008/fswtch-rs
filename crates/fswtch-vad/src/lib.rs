@@ -13,8 +13,8 @@
 //! - **No AEC.** Echo cancellation is assumed to be handled at the terminal / device. Feed it
 //!   already-cleaned mic PCM.
 //! - **Stream VAD only.** The non-stream (`FireRedVAD-VAD`) and `AED` checkpoints are not loaded.
-//! - **Facts, not decisions.** The detector reports [`VadEvent`]s (`SpeechStart`, `SpeechEnd`).
-//!   Whether a `SpeechStart` constitutes a *barge-in* is a downstream business judgment (it depends
+//! - **Facts, not decisions.** The detector reports [`VadEvent`]s (`SpeechStarted`, `SpeechEnded`).
+//!   Whether a `SpeechStarted` constitutes a *barge-in* is a downstream business judgment (it depends
 //!   on whether TTS is currently playing, dialogue state, etc.) and lives in the consumer, not here.
 //!
 //! # Event model
@@ -22,19 +22,19 @@
 //! [`FireRedVad::detect_frame`] feeds 16 kHz mono `i16` PCM of **any length** — input is buffered
 //! internally to the model's 400-sample (25 ms) frame size, so FreeSWITCH-typical 320-sample
 //! (20 ms) frames work directly. It returns a `Vec<VadEvent>` (usually empty; a very short
-//! utterance can produce both `SpeechStart` and `SpeechEnd` on the same call). Over the life of
+//! utterance can produce both `SpeechStarted` and `SpeechEnded` on the same call). Over the life of
 //! one speech utterance the sequence is:
 //!
 //! ```text
 //! user starts talking
 //!   → [] … []                          (voice frames accumulating, < min_voice_frames)
-//!   → [SpeechStart]                    (voice frames first reach min_voice_frames)
+//!   → [SpeechStarted]                    (voice frames first reach min_voice_frames)
 //!   → [] … []                          (user keeps talking)
-//!   → [SpeechEnd(SpeechClip)]          (trailing-silence ratio crosses end_silence_ratio)
+//!   → [SpeechEnded(SpeechClip)]          (trailing-silence ratio crosses end_silence_ratio)
 //! ```
 //!
-//! `SpeechStart` fires at the *onset* (≈ `min_voice_frames` × 25 ms after opening the mouth, so the
-//! default `min_voice_frames = 8` ⇒ ~200 ms); `SpeechEnd` fires when the utterance *finishes* and
+//! `SpeechStarted` fires at the *onset* (≈ `min_voice_frames` × 25 ms after opening the mouth, so the
+//! default `min_voice_frames = 8` ⇒ ~200 ms); `SpeechEnded` fires when the utterance *finishes* and
 //! carries the full segment PCM. `min_voice_frames` tunes both barge-in latency and minimum slice
 //! length — lower = faster/more trigger-happy, higher = more stable/slower.
 //!
