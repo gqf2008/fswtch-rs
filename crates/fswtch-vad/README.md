@@ -47,8 +47,8 @@ user starts talking
 ```rust
 use fswtch_vad::{FireRedVad, VadEvent, VadParams};
 
-// Defaults mirror aha's stream tuning (min_voice_frames=30 ⇒ ~750 ms SpeechStart latency).
-// Override onset/endpoint latency via VadParams.
+// Default onset gate is tuned for barge-in (min_voice_frames=8 ⇒ ~200 ms SpeechStart latency;
+// aha's stream default is 30). Override onset/endpoint latency via VadParams.
 let mut vad = FireRedVad::new("/path/to/FireRedVAD-Stream-VAD")?;
 
 // Feed 16 kHz mono i16 PCM of ANY length — input is buffered internally to the model's

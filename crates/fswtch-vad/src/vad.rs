@@ -31,8 +31,8 @@
 //! ## Configuration & latency
 //!
 //! aha hard-codes the tuning; those are lifted into the public [`VadParams`]. With the stream VAD's
-//! 25 ms frame cadence (one `detect_frame` call consumes a 400-sample / 25 ms window),
-//! `min_voice_frames = 30` ⇒ `SpeechStart` latency ≈ **750 ms**. Lower it for faster barge-in.
+//! 25 ms frame cadence (one `detect_frame` call consumes a 400-sample / 25 ms window), the default
+//! `min_voice_frames = 8` ⇒ `SpeechStart` latency ≈ **200 ms**, sized for barge-in.
 //!
 //! ## Device
 //!
@@ -78,7 +78,7 @@ pub struct SpeechClip {
 /// `min_voice_frames` is the central knob: it sets both how long speech must persist before
 /// [`VadEvent::SpeechStart`] fires (barge-in latency) and the minimum slice a `SpeechEnd` carries.
 /// Lower = faster / more trigger-happy; higher = more stable / slower. With the 25 ms frame
-/// cadence, 30 frames ≈ 750 ms (the aha default).
+/// cadence, the default 8 frames ≈ 200 ms (tuned for barge-in; aha's stream default is 30).
 ///
 /// `look_back_frames` / `end_silence_ratio` together gate `SpeechEnd`: once speech is established,
 /// `SpeechEnd` fires only when the trailing `look_back_frames` window is at least
@@ -89,7 +89,7 @@ pub struct VadParams {
     /// (aha's `speech_threshold` for the stream config).
     pub threshold: f32,
     /// How many consecutive voice frames to accumulate before emitting [`VadEvent::SpeechStart`].
-    /// Default `30` (~750 ms at 25 ms/frame). Must be > 0. Independent of `look_back_frames`.
+    /// Default `8` (~200 ms at 25 ms/frame). Must be > 0. Independent of `look_back_frames`.
     pub min_voice_frames: usize,
     /// Trailing window size (in frames) inspected to decide whether speech just ended.
     /// Default `15` (~375 ms). Must be > 0. Independent of `min_voice_frames`.
@@ -103,7 +103,7 @@ impl Default for VadParams {
     fn default() -> Self {
         Self {
             threshold: 0.5,
-            min_voice_frames: 30, // ~750ms @ 25ms/frame
+            min_voice_frames: 8,  // ~200ms @ 25ms/frame
             look_back_frames: 15, // ~375ms @ 25ms/frame
             end_silence_ratio: 0.8,
         }
@@ -284,7 +284,7 @@ pub struct FireRedVad {
     speech_audio: Vec<f32>,
     /// Ring buffer of recent model-frame PCM (one entry per 400-sample frame), capacity
     /// `min_voice_frames`. Holds the onset run so it can be prepended to `speech_audio` on
-    /// `SpeechStart` — without this, the first ~750 ms of every utterance would be dropped.
+    /// `SpeechStart` — without this, the first ~200 ms of every utterance would be dropped.
     preroll: VecDeque<Vec<f32>>,
     /// Leftover PCM samples below one model frame, carried across `detect_frame` calls so callers
     /// can feed arbitrary-length buffers (e.g. FreeSWITCH's 320-sample / 20 ms frames).
@@ -593,10 +593,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vad_params_default_matches_aha() {
+    fn vad_params_default_values() {
         let p = VadParams::default();
         assert_eq!(p.threshold, 0.5);
-        assert_eq!(p.min_voice_frames, 30);
+        // 8 × 25 ms = 200 ms onset gate, tuned for barge-in (aha's stream default is 30).
+        assert_eq!(p.min_voice_frames, 8);
         assert_eq!(p.look_back_frames, 15);
         assert!((p.end_silence_ratio - 0.8).abs() < f32::EPSILON);
     }
@@ -843,12 +844,13 @@ mod tests {
         );
     }
 
-    /// Default params (min_voice_frames=30, look_back_frames=15): the clip prepend takes all 30
-    /// onset frames, NOT 15. Guards the Critical-A fix — a capped prepend dropped ~375 ms of
-    /// speech from every utterance under defaults. Drives `prepend_onset` directly since
-    /// FireRedVad-level needs real weights.
+    /// `voice_run > look_back_frames` (30 vs 15): the clip prepend takes all 30 onset frames,
+    /// NOT the window-seed's 15. Guards the Critical-A fix — a prepend capped at `look_back_frames`
+    /// dropped speech from every utterance. (The default params 8/15 no longer exercise this
+    /// truncation, so the test keeps the larger run explicitly.) Drives `prepend_onset` directly
+    /// since FireRedVad-level needs real weights.
     #[test]
-    fn prepend_onset_takes_full_voice_run_under_default_params() {
+    fn prepend_onset_takes_full_voice_run_uncapped() {
         let frame = vec![0.5_f32; 400];
         let mut ring: VecDeque<Vec<f32>> = VecDeque::with_capacity(30);
         // Simulate 30 onset frames entering the ring (capacity 30 ⇒ all retained).

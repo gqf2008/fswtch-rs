@@ -34,7 +34,7 @@
 //! ```
 //!
 //! `SpeechStart` fires at the *onset* (≈ `min_voice_frames` × 25 ms after opening the mouth, so the
-//! default `min_voice_frames = 30` ⇒ ~750 ms); `SpeechEnd` fires when the utterance *finishes* and
+//! default `min_voice_frames = 8` ⇒ ~200 ms); `SpeechEnd` fires when the utterance *finishes* and
 //! carries the full segment PCM. `min_voice_frames` tunes both barge-in latency and minimum slice
 //! length — lower = faster/more trigger-happy, higher = more stable/slower.
 //!
