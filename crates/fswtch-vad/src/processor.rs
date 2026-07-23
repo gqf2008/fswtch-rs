@@ -26,18 +26,31 @@ pub struct CMVN {
 impl CMVN {
     pub fn new(path: &str, device: &Device) -> Result<Self> {
         let cmvn_path = path.to_string() + "/cmvn.json";
-        assert!(
-            std::path::Path::new(&cmvn_path).exists(),
-            "cmvn path file not exists"
-        );
+        // aha used `assert!` here; this crate injects into a FreeSWITCH process where a panic is
+        // unacceptable, so malformed cmvn.json is a recoverable error instead.
+        if !std::path::Path::new(&cmvn_path).exists() {
+            return Err(anyhow!("cmvn path file not exists: {cmvn_path}"));
+        }
         let cmvn: CMVNData = serde_json::from_slice(&std::fs::read(cmvn_path)?)?;
         let cmvn_data = Tensor::new(cmvn.cmvn, device)?;
-        assert_eq!(cmvn_data.rank(), 2);
-        assert_eq!(cmvn_data.dim(0)?, 2);
+        if cmvn_data.rank() != 2 {
+            return Err(anyhow!(
+                "cmvn.json: expected rank-2 data, got rank {}",
+                cmvn_data.rank()
+            ));
+        }
+        if cmvn_data.dim(0)? != 2 {
+            return Err(anyhow!(
+                "cmvn.json: expected dim0 == 2, got {}",
+                cmvn_data.dim(0)?
+            ));
+        }
         let (_, dim) = cmvn_data.dims2()?;
         let dim = dim - 1;
         let count = cmvn_data.i((0, dim))?.to_scalar::<f32>()?;
-        assert!(count >= 1.0);
+        if count < 1.0 {
+            return Err(anyhow!("cmvn.json: count ({count}) must be >= 1.0"));
+        }
         let floor = 1e-20f32;
         let means = cmvn_data.i((0, 0..dim))?.affine(1.0 / count as f64, 0.0)?;
         let variance = cmvn_data
@@ -54,7 +67,13 @@ impl CMVN {
     }
 
     pub fn call(&self, xs: &Tensor) -> Result<Tensor> {
-        assert_eq!(xs.dim(D::Minus1)?, self.dim, "CMVN dim mismatch");
+        let last = xs.dim(D::Minus1)?;
+        if last != self.dim {
+            return Err(anyhow!(
+                "CMVN dim mismatch: input last dim {last} != {}",
+                self.dim
+            ));
+        }
         let xs = xs.broadcast_sub(&self.means)?;
         let xs = xs.broadcast_mul(&self.inverse_std_variances)?;
         Ok(xs)
@@ -99,6 +118,8 @@ impl KaldifeatFbank {
         let mut window_buf = vec![0.0; padded];
         let frame_len = num_frames(wave.len(), &self.opts.frame_opts, true);
         for frame in 0..frame_len {
+            // kaldi-native-fbank's extract_window returns Result<_, ()>; the unit error carries no
+            // detail, so attach the frame index ourselves.
             let raw_log_energy = extract_window(
                 0,
                 &wave,
@@ -107,7 +128,7 @@ impl KaldifeatFbank {
                 Some(&self.win),
                 &mut window_buf,
             )
-            .unwrap();
+            .map_err(|_| anyhow!("fbank extract_window failed at frame {frame}"))?;
             let mut feat = vec![0.0; comp.dim()];
             comp.compute(raw_log_energy, 1.0, &mut window_buf, &mut feat);
             feats.push(feat);

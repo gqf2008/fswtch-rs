@@ -198,6 +198,11 @@ pub fn resample(
     if orig_freq <= 0 || new_freq <= 0 {
         return Err(anyhow!("Frequencies must be positive".to_string(),));
     }
+    // `rolloff` scales `base_freq`, which is a divisor downstream in `get_sinc_resample_kernel`.
+    // A non-positive rolloff would divide by zero; reject it up front.
+    if rolloff <= 0.0 {
+        return Err(anyhow!("rolloff must be > 0.0, got {rolloff}"));
+    }
 
     if orig_freq == new_freq {
         return Ok(waveform.clone());

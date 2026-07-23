@@ -23,10 +23,10 @@ consumer is currently playing TTS, dialogue state, etc. — that judgment belong
 
 ```text
 user starts talking
-  → … None, None …                    (voice frames accumulating, < min_voice_frames)
-  → SpeechStart                        (onset: min_voice_frames reached)
-  → … None …                           (user keeps talking)
-  → SpeechEnd(SpeechClip)              (trailing silence crosses end_silence_ratio)
+  → [] … []                          (voice frames accumulating, < min_voice_frames)
+  → [SpeechStart]                    (onset: min_voice_frames reached)
+  → [] … []                          (user keeps talking)
+  → [SpeechEnd(SpeechClip)]          (trailing silence crosses end_silence_ratio)
 ```
 
 ## Scope & non-goals
@@ -47,13 +47,14 @@ user starts talking
 ```rust
 use fswtch_vad::{FireRedVad, VadEvent, VadParams};
 
-// Defaults mirror aha's stream tuning (min_voice_frames=30 ≈ 250 ms, etc.).
+// Defaults mirror aha's stream tuning (min_voice_frames=30 ⇒ ~750 ms SpeechStart latency).
 // Override onset/endpoint latency via VadParams.
 let mut vad = FireRedVad::new("/path/to/FireRedVAD-Stream-VAD")?;
 
-// Feed 16 kHz mono i16 frames, ≥ 400 samples (25 ms) each.
-let frame: [i16; 400] = /* … from mic / RTP / file … */;
-while let Some(ev) = vad.detect_frame(&frame)? {
+// Feed 16 kHz mono i16 PCM of ANY length — input is buffered internally to the model's
+// 400-sample (25 ms) frame, so FreeSWITCH's 320-sample (20 ms) frames work directly.
+let frame: [i16; 320] = /* … from mic / RTP / file … */;
+for ev in vad.detect_frame(&frame)? {
     match ev {
         VadEvent::SpeechStart => { /* downstream decides: barge-in? */ }
         VadEvent::SpeechEnd(clip) => { /* clip.samples → ASR/LLM */ }

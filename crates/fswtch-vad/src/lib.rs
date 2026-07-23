@@ -19,31 +19,36 @@
 //!
 //! # Event model
 //!
-//! [`FireRedVad::detect_frame`] feeds one PCM frame (≥ `frame_length_sample` 16 kHz mono `i16`
-//! samples; default frame = 400 samples = 25 ms) and returns the event produced on that frame, if
-//! any. Over the life of one speech utterance the sequence is:
+//! [`FireRedVad::detect_frame`] feeds 16 kHz mono `i16` PCM of **any length** — input is buffered
+//! internally to the model's 400-sample (25 ms) frame size, so FreeSWITCH-typical 320-sample
+//! (20 ms) frames work directly. It returns a `Vec<VadEvent>` (usually empty; a very short
+//! utterance can produce both `SpeechStart` and `SpeechEnd` on the same call). Over the life of
+//! one speech utterance the sequence is:
 //!
 //! ```text
 //! user starts talking
-//!   → … None, None, None …             (voice frames accumulating, < min_voice_frames)
-//!   → SpeechStart                       (voice frames first reach min_voice_frames)
-//!   → … None …                          (user keeps talking)
-//!   → SpeechEnd(SpeechClip)             (trailing-silence ratio crosses end_silence_ratio)
+//!   → [] … []                          (voice frames accumulating, < min_voice_frames)
+//!   → [SpeechStart]                    (voice frames first reach min_voice_frames)
+//!   → [] … []                          (user keeps talking)
+//!   → [SpeechEnd(SpeechClip)]          (trailing-silence ratio crosses end_silence_ratio)
 //! ```
 //!
-//! `SpeechStart` fires at the *onset* (≈ `min_voice_frames` × frame duration after opening the
-//! mouth); `SpeechEnd` fires when the utterance *finishes* and carries the full segment PCM. The
-//! single knob [`VadParams::min_voice_frames`] thus tunes both barge-in latency and minimum slice
+//! `SpeechStart` fires at the *onset* (≈ `min_voice_frames` × 25 ms after opening the mouth, so the
+//! default `min_voice_frames = 30` ⇒ ~750 ms); `SpeechEnd` fires when the utterance *finishes* and
+//! carries the full segment PCM. `min_voice_frames` tunes both barge-in latency and minimum slice
 //! length — lower = faster/more trigger-happy, higher = more stable/slower.
 //!
 //! # Porting lineage
 //!
 //! Ported from [`tiny-cpm`](https://github.com/jhqxxx/tiny-cpm) `src/models/fire_red_vad/`, which
 //! itself was ported from [`aha`](https://github.com/jhqxxx/aha) (candle 0.9.2 → 0.11). The model
-//! math (`model.rs`, `processor.rs`, `config.rs`) is kept verbatim from aha/tiny-cpm; the
-//! `vad.rs` framing loop is extended to surface the onset crossing as `SpeechStart` (tiny-cpm's
-//! `detect_frame` silently returned `None` at that point). Shared helpers (`conv.rs`,
-//! `tensor_utils.rs`, `audio.rs`) are vendored from aha's `common/modules.rs` and
+//! math (`model.rs`, `processor.rs`, `config.rs`) is kept verbatim from aha/tiny-cpm (only panic
+//! paths converted to `Result` errors, since this crate injects into a host process). The `vad.rs`
+//! framing loop is rewritten: aha/tiny-cpm's `detect_frame` only reported utterance *end* and
+//! silently swallowed the onset. This crate splits the endpoint logic into a pure-Rust
+//! [`vad::EndpointDetector`] state machine (unit-testable without weights) that correctly honors
+//! `look_back_frames` / `end_silence_ratio` as a trailing-silence *ratio* gate. Shared helpers
+//! (`conv.rs`, `tensor_utils.rs`, `audio.rs`) are vendored from aha's `common/modules.rs` and
 //! `utils/{tensor_utils,audio_utils}.rs`, trimmed to only what FireRedVAD reaches.
 
 pub mod audio;
