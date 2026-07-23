@@ -48,7 +48,7 @@ resolver = "3"
 fswtch = { path = "crates/fswtch" }
 
 [workspace.package]
-version = "0.5.1"
+version = "0.5.2"
 edition = "2024"
 authors = ["高庆丰 <gao.qingfeng@gmail.com>"]
 license = "MIT"
