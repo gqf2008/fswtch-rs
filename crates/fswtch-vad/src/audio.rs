@@ -405,6 +405,11 @@ pub fn resample_audio_from_vec_f32(
     orig_sr: Option<usize>,
     target_sample_rate: Option<usize>,
 ) -> Result<Tensor> {
+    if channels == 0 {
+        // Division by `channels` below; aha left this to trap. Recoverable here since this crate
+        // injects into a host process.
+        return Err(anyhow!("resample_audio_from_vec_f32: channels must be > 0"));
+    }
     let frame_len = audio_vec.len() / channels;
     let audio = Tensor::new(&audio_vec[0..frame_len * channels], device)?;
     let mut audio = if channels > 1 {

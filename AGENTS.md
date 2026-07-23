@@ -21,6 +21,7 @@ live under `crates/`:
 - `crates/fswtch-src`: packaged FreeSWITCH headers used by default bundled builds.
 - `crates/fswtch-apm`: safe Rust wrappers over the vendored WebRTC audio-processing C++ (AEC3 / high-pass filter / noise suppressor / AGC2).
 - `crates/fswtch-apm-sys`: raw generated bindings to the vendored WebRTC audio-processing C++.
+- `crates/fswtch-vad`: standalone FireRedVAD-Stream-VAD inference (candle, CPU) — streaming endpoint detection. No FreeSWITCH symbols, no `fswtch`/`fswtch-sys` dependency (unlike `fswtch::Vad`). Reports `SpeechStart`/`SpeechEnd` facts; barge-in judgment is downstream.
 - `crates/fswtch-unicast`: deployable cdylib endpoint module bridging call media over a single raw-PCM UDP socket.
 
 Both deployable modules (`ai-agent-seat` at the root, `crates/fswtch-unicast`)
