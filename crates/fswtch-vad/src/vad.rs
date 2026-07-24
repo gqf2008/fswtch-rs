@@ -34,6 +34,11 @@
 //! 25 ms frame cadence (one `detect_frame` call consumes a 400-sample / 25 ms window), the default
 //! `min_voice_frames = 8` ⇒ `SpeechStarted` latency ≈ **200 ms**, sized for barge-in.
 //!
+//! Two knobs target noisy-environment false triggers (both off by default, i.e. verbatim aha
+//! behavior): `smooth_window_size` averages the raw per-frame probabilities over a short window so
+//! a lone spike (cough, click) never counts as a voice frame, and `min_speech_rms` hard-gates
+//! frames quieter than an RMS floor to silence before the state machine sees them.
+//!
 //! ## Device
 //!
 //! Defaults to **CPU** (FreeSWITCH hosts usually have no GPU); the `metal` feature opts into Metal
@@ -86,7 +91,8 @@ pub struct SpeechClip {
 #[derive(Debug, Clone)]
 pub struct VadParams {
     /// Per-frame probability above which the frame counts as voice. Default `0.5`
-    /// (aha's `speech_threshold` for the stream config).
+    /// (aha's `speech_threshold` for the stream config). Compared against the *smoothed*
+    /// probability when `smooth_window_size > 1`.
     pub threshold: f32,
     /// How many consecutive voice frames to accumulate before emitting [`VadEvent::SpeechStarted`].
     /// Default `8` (~200 ms at 25 ms/frame). Must be > 0. Independent of `look_back_frames`.
@@ -97,6 +103,17 @@ pub struct VadParams {
     /// `SpeechEnded` fires when the look-back window's silence ratio reaches this value.
     /// Default `0.8` — i.e. ≥ 80 % of the trailing window must be silent.
     pub end_silence_ratio: f32,
+    /// Moving-average window (in frames) applied to the raw per-frame probabilities **before**
+    /// the `threshold` comparison. Default `1` = no smoothing (verbatim aha behavior). A small
+    /// window (3–5 frames ≈ 75–125 ms) absorbs isolated probability spikes (coughs, keyboard
+    /// clicks) that would otherwise count as voice frames. Applies to both the onset run and the
+    /// trailing-silence gate. Must be > 0.
+    pub smooth_window_size: usize,
+    /// RMS noise gate on the frame's PCM (normalized [-1,1] scale). Frames quieter than this are
+    /// fed to the endpoint state machine as probability `0.0` — silence — regardless of the model
+    /// score. Default `0.0` = disabled. A small floor (e.g. `0.01`) rejects distant background
+    /// speech that is loud enough to score but far below near-end talker level. Must be ≥ 0.0.
+    pub min_speech_rms: f32,
 }
 
 impl Default for VadParams {
@@ -106,6 +123,8 @@ impl Default for VadParams {
             min_voice_frames: 8,  // ~200ms @ 25ms/frame
             look_back_frames: 15, // ~375ms @ 25ms/frame
             end_silence_ratio: 0.8,
+            smooth_window_size: 1, // no smoothing
+            min_speech_rms: 0.0,   // noise gate disabled
         }
     }
 }
@@ -135,6 +154,15 @@ impl VadParams {
             return Err(anyhow!(
                 "VadParams: threshold ({}) must be in [0.0, 1.0]",
                 self.threshold
+            ));
+        }
+        if self.smooth_window_size == 0 {
+            return Err(anyhow!("VadParams: smooth_window_size must be > 0"));
+        }
+        if self.min_speech_rms < 0.0 || self.min_speech_rms.is_nan() {
+            return Err(anyhow!(
+                "VadParams: min_speech_rms ({}) must be >= 0.0",
+                self.min_speech_rms
             ));
         }
         Ok(())
@@ -182,24 +210,33 @@ pub struct EndpointDetector {
     recent: VecDeque<u8>,
     /// Voice-flag count inside `recent` (maintained incrementally to avoid re-scanning).
     recent_voice: usize,
+    /// Ring buffer of the last `smooth_window_size` raw probabilities; the threshold comparison
+    /// runs on their mean, so a lone probability spike never counts as a voice frame. Capacity 1
+    /// (the default) makes the mean the raw probability itself — verbatim aha behavior.
+    prob_window: VecDeque<f32>,
+    /// Running sum of `prob_window` (maintained incrementally to avoid re-scanning).
+    prob_sum: f32,
 }
 
 impl EndpointDetector {
     pub fn new(params: VadParams) -> Result<Self> {
         params.validate()?;
         let look_back = params.look_back_frames;
+        let smooth = params.smooth_window_size;
         Ok(Self {
             params,
             in_speech: false,
             voice_run: 0,
             recent: VecDeque::with_capacity(look_back),
             recent_voice: 0,
+            prob_window: VecDeque::with_capacity(smooth),
+            prob_sum: 0.0,
         })
     }
 
     /// Feeds one frame's voice probability and returns the events it produces (0, 1, or 2).
     pub fn step(&mut self, prob: f32) -> Vec<VadEndpointEvent> {
-        let voice = prob >= self.params.threshold;
+        let voice = self.smoothed(prob) >= self.params.threshold;
         let mut events = Vec::new();
 
         if !self.in_speech {
@@ -259,11 +296,27 @@ impl EndpointDetector {
         self.recent_voice += flag as usize;
     }
 
+    /// Pushes one raw probability into the smoothing window and returns the window mean — the
+    /// value the `threshold` comparison actually uses. With `smooth_window_size = 1` this is the
+    /// raw probability itself.
+    fn smoothed(&mut self, prob: f32) -> f32 {
+        if self.prob_window.len() == self.params.smooth_window_size
+            && let Some(evicted) = self.prob_window.pop_front()
+        {
+            self.prob_sum -= evicted;
+        }
+        self.prob_window.push_back(prob);
+        self.prob_sum += prob;
+        self.prob_sum / self.prob_window.len() as f32
+    }
+
     pub fn reset(&mut self) {
         self.in_speech = false;
         self.voice_run = 0;
         self.recent.clear();
         self.recent_voice = 0;
+        self.prob_window.clear();
+        self.prob_sum = 0.0;
     }
 }
 
@@ -389,6 +442,9 @@ impl FireRedVad {
         // probability. (If a future frame size yielded >1 prediction, aggregate — e.g. mean — into
         // a single prob so the endpoint cadence stays one-step per frame.)
         let prob = probs.mean_all()?.to_scalar::<f32>()?;
+        // RMS noise gate (VadParams::min_speech_rms): frames quieter than the floor are reported
+        // to the endpoint detector as silence, regardless of the model score.
+        let prob = apply_rms_gate(prob, &frame_f32, self.endpoint.params.min_speech_rms);
 
         // Record this frame in the pre-roll ring (capacity min_voice_frames) regardless of state,
         // so the onset run is recoverable when SpeechStarted fires.
@@ -542,6 +598,22 @@ fn get_device(device: Option<&Device>) -> Device {
     }
 }
 
+/// RMS noise gate ([`VadParams::min_speech_rms`]): a frame whose RMS (normalized [-1,1] PCM) is
+/// below the floor is reported to the endpoint detector as probability `0.0` — silence — no matter
+/// what the model scored. `min_speech_rms <= 0.0` disables the gate (the default). Free function
+/// so the gate contract is unit-testable without model weights.
+fn apply_rms_gate(prob: f32, frame_f32: &[f32], min_speech_rms: f32) -> f32 {
+    if min_speech_rms <= 0.0 || frame_f32.is_empty() {
+        return prob;
+    }
+    let mean_square = frame_f32.iter().map(|s| s * s).sum::<f32>() / frame_f32.len() as f32;
+    if mean_square.sqrt() < min_speech_rms {
+        0.0
+    } else {
+        prob
+    }
+}
+
 /// Pushes one model frame's f32 samples onto the pre-roll ring, evicting the oldest when at
 /// capacity (`min_voice_frames`). Held so [`FireRedVad`] can prepend the onset run on `SpeechStarted`.
 fn push_preroll(ring: &mut VecDeque<Vec<f32>>, frame: &[f32]) {
@@ -600,6 +672,9 @@ mod tests {
         assert_eq!(p.min_voice_frames, 8);
         assert_eq!(p.look_back_frames, 15);
         assert!((p.end_silence_ratio - 0.8).abs() < f32::EPSILON);
+        // Smoothing and the RMS gate default to OFF (verbatim aha behavior).
+        assert_eq!(p.smooth_window_size, 1);
+        assert_eq!(p.min_speech_rms, 0.0);
     }
 
     #[test]
@@ -633,6 +708,30 @@ mod tests {
         assert!(
             VadParams {
                 end_silence_ratio: 1.5,
+                ..VadParams::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            VadParams {
+                smooth_window_size: 0,
+                ..VadParams::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            VadParams {
+                min_speech_rms: -0.01,
+                ..VadParams::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            VadParams {
+                min_speech_rms: f32::NAN,
                 ..VadParams::default()
             }
             .validate()
@@ -700,6 +799,7 @@ mod tests {
             look_back_frames: 5,
             end_silence_ratio: 0.8,
             threshold: 0.5,
+            ..VadParams::default()
         })
         .unwrap();
         // Establish speech (2 voice frames → start, onset_frames=2, window_seed=min(2,5)=2).
@@ -730,6 +830,7 @@ mod tests {
             look_back_frames: 5,
             end_silence_ratio: 0.8,
             threshold: 0.5,
+            ..VadParams::default()
         })
         .unwrap();
         // Onset: 3 voice frames → start, window seeded with 3 voice flags [V,V,V].
@@ -758,6 +859,7 @@ mod tests {
             look_back_frames: 5,
             end_silence_ratio: 0.8,
             threshold: 0.5,
+            ..VadParams::default()
         })
         .unwrap();
         d.step(0.9);
@@ -776,6 +878,76 @@ mod tests {
         let ev = d.step(0.1);
         assert_eq!(ev, vec![VadEndpointEvent::SpeechEnded]);
         assert!(!d.in_speech);
+    }
+
+    /// With `smooth_window_size = 3`, a lone probability spike (cough, click) is averaged down
+    /// below the threshold and never counts as a voice frame — no `SpeechStarted`.
+    #[test]
+    fn smoothing_absorbs_lone_spike() {
+        let mut d = EndpointDetector::new(VadParams {
+            min_voice_frames: 2,
+            smooth_window_size: 3,
+            ..VadParams::default()
+        })
+        .unwrap();
+        // Spike bracketed by silence: the spike frame itself averages to (0.1+0.9)/2 = 0.5 and
+        // counts as a voice frame, but the run dies at length 1 — the next silent frame
+        // (mean (0.1+0.9+0.1)/3 ≈ 0.37) resets it. No onset.
+        assert!(d.step(0.1).is_empty());
+        assert!(d.step(0.9).is_empty());
+        assert!(d.step(0.1).is_empty());
+        assert!(!d.in_speech);
+        // Sustained speech still starts: two 0.9s in a row keep the mean ≥ 0.5.
+        assert!(d.step(0.9).is_empty()); // run 1 (mean ≈ 0.63)
+        assert_eq!(
+            d.step(0.9),
+            vec![VadEndpointEvent::SpeechStarted {
+                onset_frames: 2,
+                window_seed: 2,
+            }]
+        );
+    }
+
+    /// With smoothing ON, a mid-utterance dip that scores just below the threshold is averaged UP
+    /// by its neighbors and still counts as voice — so the trailing-silence gate never sees it.
+    #[test]
+    fn smoothing_softens_mid_speech_dip() {
+        let mut d = EndpointDetector::new(VadParams {
+            min_voice_frames: 2,
+            look_back_frames: 3,
+            end_silence_ratio: 1.0, // strictest: window must be ALL silent to end
+            smooth_window_size: 2,
+            ..VadParams::default()
+        })
+        .unwrap();
+        d.step(0.9);
+        assert_eq!(
+            d.step(0.9),
+            vec![VadEndpointEvent::SpeechStarted {
+                onset_frames: 2,
+                window_seed: 2,
+            }]
+        );
+        // Raw 0.4 is below the 0.5 threshold (would be a silent frame without smoothing), but
+        // (0.9+0.4)/2 = 0.65 ≥ 0.5 — the dip is absorbed.
+        assert!(d.step(0.4).is_empty());
+        assert!(d.step(0.9).is_empty());
+        assert!(d.in_speech);
+    }
+
+    /// RMS gate: quiet frames are forced to prob 0.0 (silence); loud frames pass their score
+    /// through; a disabled gate (`0.0`) never alters the score.
+    #[test]
+    fn rms_gate_forces_quiet_frames_to_silence() {
+        let loud = vec![0.5_f32; 400]; // RMS 0.5
+        let quiet = vec![0.005_f32; 400]; // RMS 0.005
+        let gate = 0.01;
+        assert_eq!(apply_rms_gate(0.9, &loud, gate), 0.9);
+        assert_eq!(apply_rms_gate(0.9, &quiet, gate), 0.0);
+        // Disabled gate passes everything through, even digital silence.
+        assert_eq!(apply_rms_gate(0.9, &vec![0.0_f32; 400], 0.0), 0.9);
+        // Empty frame is a defensive no-op.
+        assert_eq!(apply_rms_gate(0.9, &[], gate), 0.9);
     }
 
     #[test]

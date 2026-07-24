@@ -62,6 +62,12 @@ for ev in vad.detect_frame(&frame)? {
 }
 ```
 
+`VadParams` also carries the false-trigger knobs (all default to verbatim aha behavior):
+raise `threshold` toward 0.7 to reject low-confidence background speech, set
+`smooth_window_size` to 3–5 (frames) so a lone probability spike (cough, click) never counts
+as a voice frame, and set `min_speech_rms` (e.g. 0.01, normalized [-1,1] scale) to hard-gate
+quiet far-field frames to silence.
+
 The model directory must contain `model.safetensors` + `cmvn.json` (the
 [FireRedVAD-Stream-VAD](https://modelscope.cn/models/jiangjiangaha/FireRedVAD-Stream-VAD) layout).
 Torch `.pth.tar` checkpoints are not loadable.
