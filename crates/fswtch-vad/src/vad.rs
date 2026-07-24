@@ -107,12 +107,15 @@ pub struct VadParams {
     /// the `threshold` comparison. Default `1` = no smoothing (verbatim aha behavior). A small
     /// window (3–5 frames ≈ 75–125 ms) absorbs isolated probability spikes (coughs, keyboard
     /// clicks) that would otherwise count as voice frames. Applies to both the onset run and the
-    /// trailing-silence gate. Must be > 0.
+    /// trailing-silence gate. Must be > 0. No hard upper bound, but a window larger than
+    /// `min_voice_frames` only dulls onset response without adding rejection — keep it shorter.
     pub smooth_window_size: usize,
     /// RMS noise gate on the frame's PCM (normalized [-1,1] scale). Frames quieter than this are
     /// fed to the endpoint state machine as probability `0.0` — silence — regardless of the model
     /// score. Default `0.0` = disabled. A small floor (e.g. `0.01`) rejects distant background
     /// speech that is loud enough to score but far below near-end talker level. Must be ≥ 0.0.
+    /// Practical tuning range is roughly `0.005`–`0.05` (full-scale PCM peaks at RMS ≈ 0.7);
+    /// measure a few frames of near-end speech vs. background noise and set the floor between them.
     pub min_speech_rms: f32,
 }
 
