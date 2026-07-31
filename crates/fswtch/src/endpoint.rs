@@ -19,7 +19,11 @@
 //!
 //! # Example
 //!
-//! ```no_run
+//! ```ignore
+//! // Historical example from the pre-0.5 trampoline-based endpoint builder
+//! // (IoRoutinesBuilder); the current API is trait-based via
+//! // `EndpointIoBuilder::build::<T>()` — see the crate-level docs. Kept as
+//! // prose-only to avoid doctest churn on private/removed items.
 //! use fswtch::{IoRoutinesBuilder, ModuleBuilder};
 //! # use fswtch::sys;
 //! # fn build(module: ModuleBuilder) -> fswtch::Result<()> {
@@ -815,7 +819,7 @@ unsafe extern "C" fn outgoing_trampoline<T: EndpointIoRoutines>(
     _event: *mut sys::switch_event_t,
     caller_profile: *mut sys::switch_caller_profile_t,
     new_session_out: *mut *mut sys::switch_core_session_t,
-    _pool_out: *mut *mut sys::switch_memory_pool_t,
+    pool_out: *mut *mut sys::switch_memory_pool_t,
     flags: sys::switch_originate_flag_t,
     cause_out: *mut sys::switch_call_cause_t,
 ) -> sys::switch_call_cause_t {
@@ -845,6 +849,15 @@ unsafe extern "C" fn outgoing_trampoline<T: EndpointIoRoutines>(
             // SAFETY: `new_session_out` is a valid out-param; `s.as_ptr()` is
             // a live session pointer we are handing to FreeSWITCH.
             unsafe { *new_session_out = s.as_ptr() };
+            // FreeSWITCH's `switch_core_session_outgoing_channel` requires the
+            // callback to also hand over the new session's memory pool — a
+            // NULL `*pool_out` makes it refuse the session ("endpoint created
+            // a session without a pool") and the created session leaks.
+            if !pool_out.is_null() {
+                // SAFETY: `pool_out` is a valid out-param; the session is
+                // live, so its pool is a valid non-null pool pointer.
+                unsafe { *pool_out = sys::switch_core_session_get_pool(s.as_ptr()) };
+            }
         }
         if !cause_out.is_null() {
             // SAFETY: `cause_out` is a valid out-param.
@@ -1078,9 +1091,9 @@ pub fn request_session(
     unsafe { Session::from_raw(session) }
 }
 
-/// Frame buffer size for a synthesized read frame: 2048 bytes covers L16 at
+/// Frame buffer size for a synthesized read frame: 4096 bytes covers L16 at
 /// 8 kHz / 20 ms (320 B) up to 48 kHz / 20 ms stereo (3840 B) with headroom.
-const READ_FRAME_BUF_BYTES: usize = 2048;
+const READ_FRAME_BUF_BYTES: usize = 4096;
 
 /// Channel-private key under which [`ensure_session_read_frame`] caches the
 /// pool-allocated read frame.

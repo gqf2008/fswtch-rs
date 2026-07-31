@@ -17,6 +17,9 @@ mod boundary;
 mod config;
 mod control;
 mod event_sub;
+// FreeSWITCH `switch_*` symbol stubs for test binaries only — see module doc.
+#[cfg(test)]
+mod fs_test_stubs;
 mod io;
 mod latency_api;
 mod logging;
@@ -52,68 +55,82 @@ fn do_module_load(module: ModuleBuilder) -> fswtch::Result<ModuleBuilder> {
 }
 
 fn do_module_load_inner(module: ModuleBuilder) -> fswtch::Result<ModuleBuilder> {
-    fswtch::log_info(
-        "ai_agent_seat",
-        "loading module v0.1.0 (endpoint architecture)",
-    );
+    // Load may fail mid-way (e.g. endpoint/api registration errors). Since
+    // FreeSWITCH does NOT call `switch_module_shutdown` when a module load
+    // returns failure, any resource started before the failing step would
+    // leak: the tokio runtime threads, the latency metrics task and the
+    // event binder. Run the body in a closure and roll those back on error.
+    let result = (|| -> fswtch::Result<ModuleBuilder> {
+        fswtch::log_info(
+            "ai_agent_seat",
+            "loading module v0.1.0 (endpoint architecture)",
+        );
 
-    // tracing→fswtch subscriber FIRST so actor-crate tracing::info! lands in
-    // freeswitch.log. Without this the whole pipeline is invisible.
-    logging::install();
+        // tracing→fswtch subscriber FIRST so actor-crate tracing::info! lands in
+        // freeswitch.log. Without this the whole pipeline is invisible.
+        logging::install();
 
-    // Load the AI Config BEFORE starting the runtime + registering the
-    // endpoint, so a fast inbound call can't race a pending load. Schema errors
-    // fall back to Config::default(); missing ASR/TTS endpoints abort module
-    // load (require_endpoints).
-    config::load()?;
+        // Load the AI Config BEFORE starting the runtime + registering the
+        // endpoint, so a fast inbound call can't race a pending load. Schema errors
+        // fall back to Config::default(); missing ASR/TTS endpoints abort module
+        // load (require_endpoints).
+        config::load()?;
 
-    // Start the tokio runtime BEFORE registering the endpoint, so a fast
-    // inbound call can't race a still-pending runtime (kameo actors spawn on
-    // this runtime).
-    runtime::start()?;
+        // Start the tokio runtime BEFORE registering the endpoint, so a fast
+        // inbound call can't race a still-pending runtime (kameo actors spawn on
+        // this runtime).
+        runtime::start()?;
 
-    // Spawn the global latency metrics background task (single-writer, no
-    // locks on the write path; ESL reads use a cached RwLock snapshot) +
-    // register the ESL API command for querying it.
-    // Use spawn_on(handle) because we're on the FS module-load thread, NOT
-    // inside a tokio runtime context (tokio::spawn would panic).
-    let rt_handle =
-        runtime::handle().expect("runtime must be started before spawning metrics task");
-    let metrics_handle = agent::global_latency::GlobalMetricsHandle::spawn_on(rt_handle);
-    agent::global_latency::init(metrics_handle);
+        // Spawn the global latency metrics background task (single-writer, no
+        // locks on the write path; ESL reads use a cached RwLock snapshot) +
+        // register the ESL API command for querying it.
+        // Use spawn_on(handle) because we're on the FS module-load thread, NOT
+        // inside a tokio runtime context (tokio::spawn would panic).
+        let rt_handle =
+            runtime::handle().expect("runtime must be started before spawning metrics task");
+        let metrics_handle = agent::global_latency::GlobalMetricsHandle::spawn_on(rt_handle);
+        agent::global_latency::init(metrics_handle);
 
-    // Subscribe to external CUSTOM ai_agent::command events (control
-    // plane / fs_cli / ESL dispatch hangup/send_dtmf to a call by uuid).
-    // After runtime start so a fast event can't race a pending runtime.
-    event_sub::bind();
+        // Subscribe to external CUSTOM ai_agent::command events (control
+        // plane / fs_cli / ESL dispatch hangup/send_dtmf to a call by uuid).
+        // After runtime start so a fast event can't race a pending runtime.
+        event_sub::bind();
 
-    // Build the I/O routines table from the trait impl (fswtch supplies the
-    // extern "C" trampolines, each wrapped in catch_unwind so a Rust panic
-    // degrades to a logged error instead of crashing FreeSWITCH), and an
-    // all-NULL state-handler table (required non-null by switch_core_session_run;
-    // NULL on_* entries are treated as no-op success).
-    let io = EndpointIoBuilder::build::<io::AiAgent>()?;
-    let state_handler = StateHandlerTable::new_null();
+        // Build the I/O routines table from the trait impl (fswtch supplies the
+        // extern "C" trampolines, each wrapped in catch_unwind so a Rust panic
+        // degrades to a logged error instead of crashing FreeSWITCH), and an
+        // all-NULL state-handler table (required non-null by switch_core_session_run;
+        // NULL on_* entries are treated as no-op success).
+        let io = EndpointIoBuilder::build::<io::AiAgent>()?;
+        let state_handler = StateHandlerTable::new_null();
 
-    // Register the endpoint interface. Inbound calls bridge to
-    // `ai_agent/<number>`; FreeSWITCH routes the call's media through
-    // the I/O callbacks in io.rs.
-    let module = module.endpoint("ai_agent", io, state_handler)?;
+        // Register the endpoint interface. Inbound calls bridge to
+        // `ai_agent/<number>`; FreeSWITCH routes the call's media through
+        // the I/O callbacks in io.rs.
+        let module = module.endpoint("ai_agent", io, state_handler)?;
 
-    // Register the ESL API command for querying latency stats.
-    // Usage: fs_cli -x "ai_agent_latency_stats"
-    let module = module.api(
-        "ai_agent_latency_stats",
-        "Query 7781 latency stats (min/max/avg)",
-        "ai_agent_latency_stats",
-        latency_api::LATENCY_STATS_API,
-    )?;
+        // Register the ESL API command for querying latency stats.
+        // Usage: fs_cli -x "ai_agent_latency_stats"
+        let module = module.api(
+            "ai_agent_latency_stats",
+            "Query 7781 latency stats (min/max/avg)",
+            "ai_agent_latency_stats",
+            latency_api::LATENCY_STATS_API,
+        )?;
 
-    fswtch::log_info(
-        "ai_agent_seat",
-        "module loaded (endpoint: ai_agent)",
-    );
-    Ok(module)
+        fswtch::log_info("ai_agent_seat", "module loaded (endpoint: ai_agent)");
+        Ok(module)
+    })();
+
+    if result.is_err() {
+        // Roll back what the body started: unbind the event subscriber and
+        // stop the runtime (dropping the metrics task with it). Safe to run
+        // even when a step above never ran (both are idempotent no-ops on an
+        // unbound/stopped state).
+        let _ = boundary::catch_fs(event_sub::unbind);
+        let _ = boundary::catch_fs(runtime::stop);
+    }
+    result
 }
 
 fswtch::module_load! {
@@ -130,13 +147,16 @@ fswtch::module_exports! {
 }
 
 extern "C" fn switch_module_shutdown() -> fswtch::Status {
-    // Order is critical: unbind → hangup → clear calls → drain actors → stop.
-    // Each step is wrapped in the panic boundary individually: this is a raw
-    // extern "C" (no fswtch trampoline), so a panic unwinding out would abort
-    // the FS process — and a panicking early step must not skip the later
-    // ones (skipping hangup would leave live endpoint callbacks calling into
-    // unmapped code after dlclose).
-    // 1. Unbind FIRST: after this no new `ai_agent::command` events can
+    // Order is critical: refuse-new-legs → unbind → hangup → clear calls →
+    // drain actors → stop. Each step is wrapped in the panic boundary
+    // individually: this is a raw extern "C" (no fswtch trampoline), so a
+    // panic unwinding out would abort the FS process — and a panicking early
+    // step must not skip the later ones (skipping hangup would leave live
+    // endpoint callbacks calling into unmapped code after dlclose).
+    // 0. Refuse new legs FIRST: a bridge racing the unload must not create a
+    //    CallState whose media callbacks outlive the dlclose'd cdylib.
+    io::SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Relaxed);
+    // 1. Unbind SECOND: after this no new `ai_agent::command` events can
     //    arrive, so no new HangupCall/SendDtmf can be enqueued mid-drain.
     let _ = boundary::catch_fs(event_sub::unbind);
     // 2. Force-hangup every active ai_agent_seat channel so FS detaches
@@ -158,9 +178,6 @@ extern "C" fn switch_module_shutdown() -> fswtch::Status {
     // 5. Stop the runtime. Any actor that didn't finish on_stop in the drain
     //    window is hard-aborted here.
     let _ = boundary::catch_fs(runtime::stop);
-    fswtch::log_info(
-        "ai_agent_seat",
-        "module unloaded, runtime dropped",
-    );
+    fswtch::log_info("ai_agent_seat", "module unloaded, runtime dropped");
     fswtch::SUCCESS
 }

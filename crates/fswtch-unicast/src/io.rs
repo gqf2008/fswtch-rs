@@ -24,6 +24,7 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use dashmap::DashMap;
@@ -41,8 +42,10 @@ const PACKET_MS: u32 = 20;
 const CHANNELS: u32 = 1;
 
 /// Maximum UDP packet payload in bytes. Covers L16 at 48 kHz / 20 ms stereo
-/// with headroom; for 8 kHz mono a frame is only 320 bytes.
-const UDP_BUF_BYTES: usize = 2048;
+/// (480 samples × 2 ch × 2 B = 3840 B) with headroom; for 8 kHz mono a frame
+/// is only 320 bytes. Datagrams longer than this are truncated by the socket
+/// (flagged in [`recv_loop`]).
+const UDP_BUF_BYTES: usize = 4096;
 
 /// Channel capacity between the FS media thread and the tokio UDP tasks,
 /// measured in frames. 256 frames ≈ 5 s at 20 ms / frame.
@@ -136,6 +139,7 @@ impl Drop for CallState {
 async fn recv_loop(socket: Arc<UdpSocket>, remote: SocketAddr, tx: mpsc::Sender<Vec<i16>>) {
     let mut buf = vec![0u8; UDP_BUF_BYTES];
     let mut consecutive_errors = 0u64;
+    let mut truncated_warns = 0u64;
     loop {
         match socket.recv_from(&mut buf).await {
             Ok((n, addr)) => {
@@ -147,6 +151,19 @@ async fn recv_loop(socket: Arc<UdpSocket>, remote: SocketAddr, tx: mpsc::Sender<
                     continue;
                 }
                 consecutive_errors = 0;
+                // `n == UDP_BUF_BYTES` means the datagram was (at least)
+                // buffer-sized — a longer one was silently truncated by the
+                // kernel. Throttle the warning: only an out-of-contract peer
+                // triggers it.
+                if n == UDP_BUF_BYTES {
+                    truncated_warns += 1;
+                    if truncated_warns == 1 || truncated_warns.is_multiple_of(50) {
+                        tracing::warn!(
+                            "recv_loop: datagram from {remote} filled the {UDP_BUF_BYTES}-byte \
+                             buffer; payload likely truncated (warn #{truncated_warns})"
+                        );
+                    }
+                }
                 let samples = bytes_to_i16(&buf[..n]);
                 if tx.send(samples).await.is_err() {
                     // Receiver dropped (call ended).
@@ -230,13 +247,22 @@ fn stage_and_fill(state: &mut CallState, buf: &mut [i16]) {
     }
 }
 
+/// One-shot + every-50th throttle for the full-send-channel warning — a
+/// sustained network failure would otherwise log 50×/s/call.
+static FULL_WARN_SEQ: AtomicU64 = AtomicU64::new(0);
+
 /// Forward caller-supplied samples to the tokio UDP send task. This is the pure
 /// core of [`FswtchUnicast::write_frame`]; logs and drops on `Full`/`Closed`.
 fn try_enqueue(state: &CallState, uuid: &str, samples: Vec<i16>) {
     if let Err(e) = state.send_tx.try_send(samples) {
         match e {
             mpsc::error::TrySendError::Full(_) => {
-                tracing::warn!("write_frame: send channel full for {uuid}, dropping frame");
+                let n = FULL_WARN_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+                if n == 1 || n.is_multiple_of(50) {
+                    tracing::warn!(
+                        "write_frame: send channel full for {uuid}, dropping frame (warn #{n})"
+                    );
+                }
             }
             mpsc::error::TrySendError::Closed(_) => {
                 tracing::debug!("write_frame: send channel closed for {uuid}");

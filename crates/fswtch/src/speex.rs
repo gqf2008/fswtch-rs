@@ -41,16 +41,17 @@ impl SpeexEcho {
 
     /// Runs echo cancellation: `rec` is the near-end (mic), `play` the far-end (reference/playout),
     /// `out` receives the cleaned signal. All three slices must be at least `frame_size` long.
-    /// Panics in debug builds if any slice is shorter.
+    /// Panics if any slice is shorter (a release-build `debug_assert` would let speexdsp write
+    /// past the slice — heap corruption).
     pub fn cancellation(&self, rec: &[i16], play: &[i16], out: &mut [i16]) {
         let fs = self.frame_size;
-        debug_assert!(rec.len() >= fs, "rec has {} samples, need {fs}", rec.len());
-        debug_assert!(
+        assert!(rec.len() >= fs, "rec has {} samples, need {fs}", rec.len());
+        assert!(
             play.len() >= fs,
             "play has {} samples, need {fs}",
             play.len()
         );
-        debug_assert!(out.len() >= fs, "out has {} samples, need {fs}", out.len());
+        assert!(out.len() >= fs, "out has {} samples, need {fs}", out.len());
         // SAFETY: `self.raw` live; `rec`/`play`/`out` are valid i16 slices, each ≥ frame_size.
         unsafe {
             sys::speex_echo_cancellation(
@@ -130,11 +131,11 @@ impl SpeexPreprocess {
     }
 
     /// Runs the preprocessor on `frame` (in-place). Returns `true` if voice was detected (VAD),
-    /// `false` for silence. `frame` must be at least `frame_size` long (panics in debug builds
-    /// if shorter).
+    /// `false` for silence. `frame` must be at least `frame_size` long; panics if shorter (a
+    /// release-build `debug_assert` would let speexdsp write past the slice — heap corruption).
     pub fn run(&self, frame: &mut [i16]) -> bool {
         let fs = self.frame_size;
-        debug_assert!(
+        assert!(
             frame.len() >= fs,
             "frame has {} samples, need {fs}",
             frame.len()

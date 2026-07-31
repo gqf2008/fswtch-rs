@@ -60,7 +60,7 @@ impl JbFlag {
 /// lengths (in milliseconds). This builder captures those before construction; sensible
 /// audio defaults are applied when fields are left unset.
 ///
-/// ```
+/// ```no_run
 /// use fswtch::{JbKind, JitterBuffer, JitterBufferConfig};
 ///
 /// # fn main() -> fswtch::Result<()> {

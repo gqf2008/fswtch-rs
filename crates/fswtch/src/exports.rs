@@ -25,8 +25,11 @@ macro_rules! module_exports {
         // them into the C function-table layout internally. `shutdown`/`runtime` are
         // `Option<extern "C" fn() -> fswtch::Status>` — module authors write `-> fswtch::Status`
         // and never touch the raw status enum.
+        //
+        // Immutable on purpose: FreeSWITCH only reads this table. A `static mut` would let safe
+        // (or sloppy unsafe) downstream code mutate the table FreeSWITCH is actively using.
         #[unsafe(export_name = concat!(stringify!($module), "_module_interface"))]
-        pub static mut SWITCH_RUST_MODULE_INTERFACE: $crate::__ModuleFunctionTable =
+        pub static SWITCH_RUST_MODULE_INTERFACE: $crate::__ModuleFunctionTable =
             // SAFETY: `__new` is `unsafe` only because it `transmute`s the `Status`-returning /
             // `c_void`-typed callbacks into the `switch_status_t`-returning C function-pointer
             // field layout; the `module_load!` trampoline + user `-> fswtch::Status` fns satisfy

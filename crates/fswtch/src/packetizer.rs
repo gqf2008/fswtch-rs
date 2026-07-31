@@ -13,7 +13,9 @@
 //!
 //! Typical send-side usage:
 //!
-//! ```no_run
+//! ```ignore
+//! // This example documents the (currently private) packetizer API and is
+//! // not compiled — `packetizer`/`sys` are not part of the public surface.
 //! # use fswtch::packetizer::{BitstreamType, Packetizer};
 //! # use fswtch::sys;
 //! # fn example(pkt: &Packetizer) -> fswtch::Result<()> {

@@ -75,6 +75,14 @@ impl SampleRateConverter {
         // FixedAsync::Input guarantees a fixed input chunk size, so we sample
         // it once here and reuse for every loop iteration below.
         let chunk_size = self.inner.input_frames_next();
+        if chunk_size == 0 {
+            // Defensive: rubato's FixedAsync::Input never reports 0 (the
+            // chunk size is fixed at construction), but a 0 would spin the
+            // drain loop below forever. Bail out instead of hanging the
+            // caller's media thread.
+            eprintln!("[dsp] rubato input_frames_next() == 0 — no output produced");
+            return Vec::new();
+        }
         let est_out = ((buf.len() as f64) * self.ratio).ceil() as usize + chunk_size;
         let mut output: Vec<i16> = Vec::with_capacity(est_out);
 

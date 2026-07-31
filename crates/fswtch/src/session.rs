@@ -230,7 +230,10 @@ impl Session {
         // SAFETY: `self.raw` is a live session pointer provided by FreeSWITCH.
         let channel = unsafe { sys::switch_core_session_get_channel(self.raw.as_ptr()) };
         let Some(channel) = NonNull::new(channel) else {
-            return Ok(());
+            // A live session without a channel cannot be answered; report it
+            // instead of silently succeeding (the caller would assume the
+            // channel is answered and proceed to media ops that fail).
+            return Err(crate::SwitchError(crate::GENERR));
         };
 
         // SAFETY: `channel` belongs to `self.raw`; source strings are static C strings.

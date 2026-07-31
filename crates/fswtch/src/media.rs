@@ -4,6 +4,8 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     ptr::NonNull,
     slice,
+    sync::Arc,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use crate::{
@@ -105,9 +107,18 @@ impl MediaBugConfig {
     }
 }
 
-#[derive(Debug, Copy, Clone)]
+/// A handle to a registered media bug.
+///
+/// `alive` mirrors the handler-state liveness: FreeSWITCH destroys the bug
+/// synchronously (without any close callback the caller can observe) when a
+/// READ/WRITE handler panics — the trampoline returns `SWITCH_FALSE` and
+/// `switch_core_media_bug_read/write` closes the bug — so this handle would
+/// otherwise dangle. The flag is flipped by the close trampoline; methods
+/// check it and degrade instead of touching freed memory.
+#[derive(Debug, Clone)]
 pub struct MediaBug {
     raw: NonNull<sys::switch_media_bug_t>,
+    alive: Arc<AtomicBool>,
 }
 
 impl MediaBug {
@@ -115,28 +126,44 @@ impl MediaBug {
         self.raw.as_ptr()
     }
 
-    /// `true` if `flag` is set on this bug.
+    /// `true` if `flag` is set on this bug. Returns `false` once the bug has
+    /// been closed (e.g. a handler panic destroyed it).
     pub fn test_flag(self, flag: MediaBugFlags) -> bool {
+        if !self.alive.load(Ordering::Relaxed) {
+            return false;
+        }
         // SAFETY: `self.raw` is a live bug; `flag.bits()` is a valid bitmask.
         call_ffi!(sys::switch_core_media_bug_test_flag(self.raw.as_ptr(), flag.bits()) != 0)
     }
 
     /// Sets `flag` on this bug. Returns the previous state (non-zero = was set).
+    /// Returns `false` once the bug has been closed.
     pub fn set_flag(self, flag: MediaBugFlags) -> bool {
+        if !self.alive.load(Ordering::Relaxed) {
+            return false;
+        }
         // SAFETY: `self.raw` is a live bug; `flag.bits()` is a valid bitmask.
         call_ffi!(sys::switch_core_media_bug_set_flag(self.raw.as_ptr(), flag.bits()) != 0)
     }
 
-    /// Clears `flag` on this bug. Returns the previous state.
+    /// Clears `flag` on this bug. Returns the previous state. Returns `false`
+    /// once the bug has been closed.
     pub fn clear_flag(self, flag: MediaBugFlags) -> bool {
+        if !self.alive.load(Ordering::Relaxed) {
+            return false;
+        }
         // SAFETY: `self.raw` is a live bug; `flag.bits()` is a valid bitmask.
         call_ffi!(sys::switch_core_media_bug_clear_flag(self.raw.as_ptr(), flag.bits()) != 0)
     }
 
-    /// Bytes currently buffered in the bug's read/write taps.
+    /// Bytes currently buffered in the bug's read/write taps. Returns `(0, 0)`
+    /// once the bug has been closed.
     pub fn inuse(self) -> (u64, u64) {
         let mut r: sys::switch_size_t = 0;
         let mut w: sys::switch_size_t = 0;
+        if !self.alive.load(Ordering::Relaxed) {
+            return (0, 0);
+        }
         // SAFETY: `self.raw` is a live bug; `&mut r`/`&mut w` are valid out-params.
         call_ffi!(sys::switch_core_media_bug_inuse(
             self.raw.as_ptr(),
@@ -147,14 +174,22 @@ impl MediaBug {
     }
 
     /// The opaque user-data pointer attached to this bug (the handler state). Null if none;
-    /// the lifetime is owned by the bug, not the caller.
+    /// the lifetime is owned by the bug, not the caller. Returns null once the bug has been
+    /// closed.
     pub fn user_data(self) -> *mut c_void {
+        if !self.alive.load(Ordering::Relaxed) {
+            return std::ptr::null_mut();
+        }
         // SAFETY: `self.raw` is a live bug.
         call_ffi!(sys::switch_core_media_bug_get_user_data(self.raw.as_ptr()))
     }
 
     /// A debug text dump of the bug's state, borrowed from static storage.
+    /// Returns `None` once the bug has been closed.
     pub fn text(self) -> Option<&'static str> {
+        if !self.alive.load(Ordering::Relaxed) {
+            return None;
+        }
         // SAFETY: `self.raw` is a live bug; returns null or a static debug string.
         let ptr = call_ffi!(sys::switch_core_media_bug_get_text(self.raw.as_ptr()));
         // SAFETY: null or a static C string.
@@ -171,6 +206,9 @@ impl MediaBug {
 
     /// Sets the pre-buffer frame count. Returns the previous status.
     pub fn set_pre_buffer_framecount(self, framecount: u32) -> Result<()> {
+        if !self.alive.load(Ordering::Relaxed) {
+            return Err(SwitchError(crate::GENERR));
+        }
         // SAFETY: `self.raw` is a live bug; `framecount` is a plain u32.
         status_to_result(call_ffi!(
             sys::switch_core_media_bug_set_pre_buffer_framecount(self.raw.as_ptr(), framecount)
@@ -223,10 +261,15 @@ impl MediaBug {
         )))
     }
 
-    /// Destroys the bug. After this **all** `MediaBug` copies referencing it are invalid — do not
+    /// Destroys the bug. After this **all** `MediaBug` clones referencing it are invalid — do not
     /// use them. `destroy` = fully free (true) vs detach only (false). Normally FreeSWITCH
-    /// manages bug lifetime via the close callback; this is an escape hatch.
+    /// manages bug lifetime via the close callback; this is an escape hatch. Idempotent: closing
+    /// an already-closed bug (e.g. destroyed by a handler panic) is a no-op `Ok`.
     pub fn close(self, destroy: bool) -> Result<()> {
+        if !self.alive.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        self.alive.store(false, Ordering::Relaxed);
         let mut ptr = self.raw.as_ptr();
         let destroy = if destroy {
             sys::switch_bool_t_SWITCH_TRUE
@@ -622,8 +665,14 @@ impl<'a> MediaFrameMut<'a> {
         if !(data_ptr as usize).is_multiple_of(std::mem::align_of::<i16>()) {
             return None;
         }
-        // Set datalen so downstream sees the payload length.
+        // Set datalen so downstream sees the payload length, and clamp
+        // `samples` to what the buffer actually holds. FreeSWITCH codecs read
+        // `samples` worth of data from `frame->data`, so leaving `samples`
+        // larger than `buflen` (e.g. a synthesized frame whose buffer was
+        // allocated smaller than the codec frame) would make the codec read
+        // past the end of the buffer.
         call_ffi!(self.raw.as_mut().datalen = (i16_cap * std::mem::size_of::<i16>()) as u32);
+        call_ffi!(self.raw.as_mut().samples = i16_cap as u32);
         // SAFETY: `data_ptr` is a live, non-null, i16-aligned buffer of at
         // least `i16_cap` elements (derived from `buflen`); uniquely borrowed
         // through this mutable frame wrapper.
@@ -633,6 +682,9 @@ impl<'a> MediaFrameMut<'a> {
 
 struct MediaBugState<H> {
     handler: H,
+    /// Mirrored in the public `MediaBug` handle: flipped to `false` when the
+    /// close trampoline runs, so handles know the bug (and this state) is gone.
+    alive: Arc<AtomicBool>,
 }
 
 /// # Safety
@@ -680,6 +732,10 @@ where
 {
     // SAFETY: Close is the terminal callback for the pointer passed to FreeSWITCH.
     let mut state = call_ffi!(Box::from_raw(user_data.cast::<MediaBugState<H>>()));
+    // Invalidate every `MediaBug` handle sharing this state before the
+    // handler runs, so concurrent handle use after this point degrades
+    // instead of touching freed memory.
+    state.alive.store(false, Ordering::Relaxed);
     let result = catch_unwind(AssertUnwindSafe(|| {
         state.handler.on_close(ctx);
         MediaBugAction::Continue
@@ -770,7 +826,11 @@ impl Session {
     where
         H: MediaBugHandler,
     {
-        let state = Box::into_raw(Box::new(MediaBugState { handler }));
+        let alive = Arc::new(AtomicBool::new(true));
+        let state = Box::into_raw(Box::new(MediaBugState {
+            handler,
+            alive: Arc::clone(&alive),
+        }));
         let mut bug = std::ptr::null_mut();
 
         // SAFETY: `self` is live and `state` remains allocated until close or failure cleanup.
@@ -788,7 +848,7 @@ impl Session {
             call_ffi!(drop(Box::from_raw(state)));
             return Err(SwitchError(crate::GENERR));
         };
-        Ok(MediaBug { raw })
+        Ok(MediaBug { raw, alive })
     }
 
     /// Pauses every media bug attached to this session.
@@ -849,12 +909,20 @@ impl Session {
             &mut bug
         ));
         status_to_result(status)?;
-        Ok(NonNull::new(bug).map(|raw| MediaBug { raw }))
+        // `pop` detaches a bug we did not attach, so there is no shared
+        // handler-state to mirror; the sentinel flag stays live and the
+        // handle behaves as before (callers must still not use it after the
+        // bug is closed by other means).
+        Ok(NonNull::new(bug).map(|raw| MediaBug {
+            raw,
+            alive: Arc::new(AtomicBool::new(true)),
+        }))
     }
 
-    /// Removes `bug` from this session. The `MediaBug` handle (and all copies) is invalid
+    /// Removes `bug` from this session. The `MediaBug` handle (and all clones) is invalid
     /// afterwards.
     pub fn remove_media_bug(self, bug: &mut MediaBug) -> Result<()> {
+        bug.alive.store(false, Ordering::Relaxed);
         let mut ptr = bug.raw.as_ptr();
         // SAFETY: live session; `bug.raw` is a live bug; `&mut ptr` is a valid `*mut *mut`.
         let status = call_ffi!(sys::switch_core_media_bug_remove(self.as_ptr(), &mut ptr));

@@ -46,6 +46,15 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets
 ```
 
+⚠️ `cargo fmt --all` (and `--check`) also covers the `vox-seat` path
+dependencies (`agent`, `voice-core`, and the `#[path]`-included shared
+sources): vox-seat files are not rustfmt-clean, so `cargo fmt --all --check`
+fails on their diffs — that failure is pre-existing and NOT caused by local
+edits. Never run bare `cargo fmt --all` to "fix" it: it would rewrite
+vox-seat files (a scope violation). Instead run `rustfmt` only on this
+repo's own files, e.g.
+`rustfmt --edition 2024 $(git ls-files '*.rs')`.
+
 After bulk edits (many files at once), run `cargo clean -p fswtch && cargo check -p fswtch` —
 incremental compilation can produce false-clean results by reusing stale object caches.
 

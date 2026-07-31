@@ -144,8 +144,21 @@ impl VadParams {
         if self.look_back_frames == 0 {
             return Err(anyhow!("VadParams: look_back_frames must be > 0"));
         }
+        if self.look_back_frames > MAX_WINDOW_FRAMES {
+            return Err(anyhow!(
+                "VadParams: look_back_frames ({}) exceeds upper bound {MAX_WINDOW_FRAMES} \
+                 (guards against giant VecDeque allocations aborting the host)",
+                self.look_back_frames
+            ));
+        }
         if self.min_voice_frames == 0 {
             return Err(anyhow!("VadParams: min_voice_frames must be > 0"));
+        }
+        if self.min_voice_frames > MAX_WINDOW_FRAMES {
+            return Err(anyhow!(
+                "VadParams: min_voice_frames ({}) exceeds upper bound {MAX_WINDOW_FRAMES}",
+                self.min_voice_frames
+            ));
         }
         if !(0.0..=1.0).contains(&self.end_silence_ratio) {
             return Err(anyhow!(
@@ -162,15 +175,31 @@ impl VadParams {
         if self.smooth_window_size == 0 {
             return Err(anyhow!("VadParams: smooth_window_size must be > 0"));
         }
-        if self.min_speech_rms < 0.0 || self.min_speech_rms.is_nan() {
+        if self.smooth_window_size > MAX_WINDOW_FRAMES {
             return Err(anyhow!(
-                "VadParams: min_speech_rms ({}) must be >= 0.0",
+                "VadParams: smooth_window_size ({}) exceeds upper bound {MAX_WINDOW_FRAMES}",
+                self.smooth_window_size
+            ));
+        }
+        // `is_finite()` rejects both +Inf and NaN — `+Inf` would otherwise
+        // pass the `< 0.0` check and silently force every frame's
+        // probability to 0 (VAD permanently silent, no error).
+        if !self.min_speech_rms.is_finite() || self.min_speech_rms < 0.0 {
+            return Err(anyhow!(
+                "VadParams: min_speech_rms ({}) must be finite and >= 0.0",
                 self.min_speech_rms
             ));
         }
         Ok(())
     }
 }
+
+/// Upper bound for frame-count parameters (`look_back_frames` /
+/// `min_voice_frames` / `smooth_window_size`). 10 000 frames ≈ 250 s of
+/// audio; beyond this the pre-allocated `VecDeque` capacities (and the
+/// per-frame preroll buffers they seed) become multi-GB allocations that
+/// abort the host process on failure.
+const MAX_WINDOW_FRAMES: usize = 10_000;
 
 /// Event from the pure-Rust endpoint state machine (no PCM — PCM is attached by [`FireRedVad`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -377,7 +406,7 @@ impl FireRedVad {
         params.validate()?;
         let device = get_device(device);
         let audio_feat = AudioFeat::new(path, &device)?;
-        let model_list = find_type_files(path, "safetensors")?;
+        let model_list = find_type_files(path)?;
         let dtype = DType::F32;
         // SAFETY: `VarBuilder::from_mmaped_safetensors` mmaps the weight files read-only; sound as
         // long as the files are not mutated while mapped (they are model weights on disk).
@@ -420,12 +449,34 @@ impl FireRedVad {
             let frame: Vec<i16> = self.pcm_buffer.drain(..self.frame_length_sample).collect();
             // i16 → f32 [-1,1].
             let wave: Vec<f32> = frame.iter().map(|&s| s as f32 / 32768.0).collect();
-            let audio_frame = Tensor::new(wave.as_slice(), &self.device)?;
-            for ev in self.detect_one_tensor_frame(&audio_frame)? {
-                events.push(ev);
+            // On any failure below, put the drained frame back at the head of
+            // the buffer — otherwise the stream silently loses 25 ms of audio
+            // per failed frame and the endpoint state (preroll, onset gate)
+            // advances out of sync with the caller's audio.
+            let audio_frame = match Tensor::new(wave.as_slice(), &self.device) {
+                Ok(t) => t,
+                Err(e) => {
+                    self.restore_frame(frame);
+                    return Err(e.into());
+                }
+            };
+            match self.detect_one_tensor_frame(&audio_frame) {
+                Ok(frame_events) => events.extend(frame_events),
+                Err(e) => {
+                    self.restore_frame(frame);
+                    return Err(e);
+                }
             }
         }
         Ok(events)
+    }
+
+    /// Puts a frame drained from `pcm_buffer`'s head back, preserving order
+    /// with any frames buffered after it.
+    fn restore_frame(&mut self, frame: Vec<i16>) {
+        let mut buf = frame;
+        buf.extend(self.pcm_buffer.iter().copied());
+        self.pcm_buffer = buf;
     }
 
     /// Scores one 400-sample frame and runs one endpoint step. The frame's PCM is appended to
@@ -645,7 +696,15 @@ fn prepend_onset(preroll: &VecDeque<Vec<f32>>, onset_frames: usize) -> Vec<f32> 
 }
 
 /// aha `utils::find_type_files`, verbatim.
-fn find_type_files(path: &str, extension_type: &str) -> Result<Vec<String>> {
+/// Picks the stream-VAD weight file in `path`.
+///
+/// Only `model.safetensors` is matched — the model directory may also contain
+/// other FireRedVAD checkpoints (e.g. the non-streaming `FireRedVAD-VAD` /
+/// `AED` models), which must not be mixed into this stream-VAD's
+/// `VarBuilder`: every `.safetensors` in the dir is mmap'd and merged by
+/// key, so a stray checkpoint either fails on key collisions or silently
+/// blends unrelated weights into the model.
+fn find_type_files(path: &str) -> Result<Vec<String>> {
     let mut files = Vec::new();
 
     for entry in std::fs::read_dir(path)? {
@@ -653,8 +712,8 @@ fn find_type_files(path: &str, extension_type: &str) -> Result<Vec<String>> {
         let file_path = entry.path();
 
         if file_path.is_file()
-            && let Some(extension) = file_path.extension()
-            && extension == extension_type
+            && let Some(name) = file_path.file_name()
+            && name == "model.safetensors"
         {
             files.push(file_path.to_string_lossy().to_string());
         }
@@ -960,18 +1019,20 @@ mod tests {
 
     #[test]
     fn find_type_files_returns_empty_for_missing_dir() {
-        assert!(find_type_files("/nonexistent/path/that/should/not/exist", "safetensors").is_err());
+        assert!(find_type_files("/nonexistent/path/that/should/not/exist").is_err());
     }
 
     #[test]
-    fn find_type_files_lists_extension() {
+    fn find_type_files_matches_only_model_safetensors() {
         let dir = std::env::temp_dir().join("fswtch_vad_find_files_test");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("model.safetensors"), b"dummy").unwrap();
         std::fs::write(dir.join("README.md"), b"dummy").unwrap();
         std::fs::write(dir.join("cmvn.json"), b"{}").unwrap();
-        let files = find_type_files(dir.to_str().unwrap(), "safetensors").unwrap();
+        // A stray non-streaming checkpoint in the same dir must be ignored.
+        std::fs::write(dir.join("FireRedVAD-VAD.safetensors"), b"dummy").unwrap();
+        let files = find_type_files(dir.to_str().unwrap()).unwrap();
         assert_eq!(files.len(), 1);
         assert!(files[0].ends_with("model.safetensors"));
         let _ = std::fs::remove_dir_all(&dir);

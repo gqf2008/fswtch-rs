@@ -437,7 +437,21 @@ impl Event {
                 value_ptr,
             )
         };
-        status_to_result(status)
+        if status != crate::SUCCESS.raw() {
+            // FreeSWITCH adopts the value only on success; on failure the leaked allocation is
+            // unclaimed, so reclaim it instead of leaking it.
+            // SAFETY: `value_ptr` is exactly the allocation leaked from `value.into_boxed_c_str()`
+            // above and has not been adopted (the call failed).
+            unsafe {
+                // `CStr` is unsized, so recover the fat pointer via the reference cast.
+                let cstr = std::ffi::CStr::from_ptr(value_ptr);
+                drop(Box::<std::ffi::CStr>::from_raw(
+                    cstr as *const std::ffi::CStr as *mut std::ffi::CStr,
+                ))
+            };
+            return Err(crate::SwitchError(crate::Status::from_raw(status)));
+        }
+        Ok(())
     }
 
     /// Adds a header using the variadic `switch_event_add_header` entry point with a `%s` format.
@@ -623,7 +637,15 @@ impl Event {
         // SAFETY: `raw` is a live event; `out` is writable output storage receiving a malloc'd
         // JSON string.
         let status = unsafe { sys::switch_event_serialize_json(raw.as_ptr(), &mut out) };
-        status_to_result(status)?;
+        if status != crate::SUCCESS.raw() {
+            // FreeSWITCH may have allocated `out` before failing — free it to avoid a leak
+            // (same pattern as `serialize` above).
+            if !out.is_null() {
+                // SAFETY: `out` is null or a malloc'd C string from FreeSWITCH.
+                unsafe { crate::free_cstr(out) };
+            }
+            return Err(crate::SwitchError(crate::Status::from_raw(status)));
+        }
         // SAFETY: On success `out` is a malloc'd null-terminated string owned by this call.
         Ok(unsafe { crate::strdup_to_string(out) }.unwrap_or_default())
     }
@@ -882,19 +904,16 @@ impl EventRef {
         borrowed_cstr_to_string(value)
     }
 
-    /// Borrows the event body for the callback's duration, when present.
+    /// Copies the event body, when present.
     ///
-    /// Wraps `switch_event_get_body`. The returned `&str` borrows the event's own storage and is
-    /// valid only while the [`EventRef`] remains live.
-    pub fn body_str(self) -> Option<&'static str> {
+    /// Wraps `switch_event_get_body`. The body is copied into an owned `String` — the underlying
+    /// pointer borrows the event's storage whose lifetime cannot be expressed on a safe API.
+    pub fn body_str(self) -> Option<String> {
         let raw = self.raw?;
         // SAFETY: `raw` is a live event for the callback duration; the returned pointer borrows the
-        // event's storage.
+        // event's storage and is copied before it can dangle.
         let ptr = unsafe { sys::switch_event_get_body(raw.as_ptr()) };
-        // SAFETY: The pointer is null or a valid C string borrowing the event body. The lifetime is
-        // bounded by the `EventRef`, which outlives this borrow; `'static` is the conventional
-        // escape-hatch lifetime used by the crate's other borrowed-string accessors.
-        unsafe { crate::borrowed_cstr_to_str(ptr) }
+        borrowed_cstr_to_string(ptr)
     }
 
     /// Iterates over every `(name, value)` header on this event.

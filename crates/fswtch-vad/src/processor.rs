@@ -243,7 +243,11 @@ impl VadPostprocessor {
         }
         if speech_start != -1 {
             let t = decisions.len() - 1;
-            let end_time = dur.min(t as f32 * self.frame_shift_s);
+            // The trailing segment ends at the END of the last voiced frame
+            // (not its start) — `(t+1)*shift`, capped at `dur`. The old
+            // `(t)*shift` under-counted the final 25 ms frame, and its
+            // `dur.min(...)` was a no-op (the start time is always < dur).
+            let end_time = dur.min((t as f32 + 1.0) * self.frame_shift_s);
             segments.push((speech_start as f32 * self.frame_shift_s, end_time));
         }
         Ok(segments)

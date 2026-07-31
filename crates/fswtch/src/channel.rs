@@ -706,23 +706,26 @@ impl Channel {
         unsafe { sys::switch_channel_flip_cid(self.raw.as_ptr()) };
     }
 
-    /// The hold-music URI configured for this channel (borrowed from channel storage).
-    pub fn hold_music(self) -> Option<&'static str> {
-        // SAFETY: `self.raw` is a live channel; the returned pointer borrows channel storage. We tie
-        // the lifetime to `&'static` because the value is typically a static or pool string that
-        // outlives the borrow; callers should treat it as borrowed from the channel.
+    /// The hold-music URI configured for this channel (copied out of channel storage).
+    ///
+    /// Returns an owned `String` — the underlying pointer borrows channel storage whose
+    /// lifetime cannot be expressed on a safe API (the `Channel` wrapper is a transient
+    /// pointer handle), so copying is the only sound option.
+    pub fn hold_music(self) -> Option<String> {
+        // SAFETY: `self.raw` is a live channel; the returned pointer borrows channel storage
+        // and is copied before it can dangle.
         let ptr = unsafe { sys::switch_channel_get_hold_music(self.raw.as_ptr()) };
         // SAFETY: `ptr` is null or a borrowed C string valid for the duration of this call.
-        unsafe { borrowed_cstr_to_str(ptr) }
+        borrowed_cstr_to_string(ptr)
     }
 
-    /// The hold-music URI configured for this channel's bridge partner (borrowed from channel
+    /// The hold-music URI configured for this channel's bridge partner (copied out of channel
     /// storage).
-    pub fn hold_music_partner(self) -> Option<&'static str> {
+    pub fn hold_music_partner(self) -> Option<String> {
         // SAFETY: `self.raw` is a live channel.
         let ptr = unsafe { sys::switch_channel_get_hold_music_partner(self.raw.as_ptr()) };
         // SAFETY: `ptr` is null or a borrowed C string.
-        unsafe { borrowed_cstr_to_str(ptr) }
+        borrowed_cstr_to_string(ptr)
     }
 
     /// The head of this channel's hold-record linked list, if any.
@@ -764,13 +767,13 @@ impl Channel {
         Ok(())
     }
 
-    /// The partner channel's UUID (borrowed from channel storage). Returns `None` when the channel
+    /// The partner channel's UUID (copied out of channel storage). Returns `None` when the channel
     /// is not bridged.
-    pub fn partner_uuid(self) -> Option<&'static str> {
+    pub fn partner_uuid(self) -> Option<String> {
         // SAFETY: `self.raw` is a live channel.
         let ptr = unsafe { sys::switch_channel_get_partner_uuid(self.raw.as_ptr()) };
         // SAFETY: `ptr` is null or a borrowed C string.
-        unsafe { borrowed_cstr_to_str(ptr) }
+        borrowed_cstr_to_string(ptr)
     }
 
     /// Copies the partner channel's UUID into `buf`, returning the number of bytes written
@@ -811,11 +814,10 @@ impl Channel {
 
     /// Reads a channel variable, optionally duplicating it into the channel's memory pool.
     ///
-    /// Wraps `switch_channel_get_variable_dup` with `idx = 0`. When `dup` is `false` the returned
-    /// string borrows the channel's pool storage and is tied to `&self`; when `dup` is `true`
-    /// FreeSWITCH duplicates the value into the pool (still tied to the channel, still no free).
-    /// Returns `Ok(None)` when the variable is unset.
-    pub fn variable_dup<'a>(self, name: impl AsRef<str>, dup: bool) -> Result<Option<&'a str>> {
+    /// Wraps `switch_channel_get_variable_dup` with `idx = 0`. The value is copied into an owned
+    /// `String` — the underlying pointer borrows the channel's pool storage whose lifetime cannot
+    /// be expressed on a safe API. Returns `Ok(None)` when the variable is unset.
+    pub fn variable_dup(self, name: impl AsRef<str>, dup: bool) -> Result<Option<String>> {
         let name = cstring(name)?;
         let dup = if dup {
             sys::switch_bool_t_SWITCH_TRUE
@@ -827,22 +829,22 @@ impl Channel {
         let ptr = unsafe {
             sys::switch_channel_get_variable_dup(self.raw.as_ptr(), name.as_ptr(), dup, 0)
         };
-        // SAFETY: `ptr` is null or a pool-backed C string valid for the lifetime of `&self`.
-        Ok(unsafe { borrowed_cstr_to_str(ptr) })
+        // SAFETY: `ptr` is null or a pool-backed C string valid for the duration of this call.
+        Ok(borrowed_cstr_to_string(ptr))
     }
 
     /// Reads a variable from the channel's peer/bridged channel.
     ///
-    /// The returned string borrows the peer channel's pool storage and is tied to `&self`.
-    /// Returns `Ok(None)` when unset.
-    pub fn variable_partner<'a>(self, name: impl AsRef<str>) -> Result<Option<&'a str>> {
+    /// The value is copied into an owned `String` (the underlying pointer borrows the peer
+    /// channel's pool storage). Returns `Ok(None)` when unset.
+    pub fn variable_partner(self, name: impl AsRef<str>) -> Result<Option<String>> {
         let name = cstring(name)?;
         // SAFETY: `self.raw` is a live channel; `name` is a valid C string. The returned pointer
         // is null or a string stored in pool storage tied to the peer channel's lifetime.
         let ptr =
             unsafe { sys::switch_channel_get_variable_partner(self.raw.as_ptr(), name.as_ptr()) };
         // SAFETY: `ptr` is null or a pool-backed C string valid for the duration of this call.
-        Ok(unsafe { borrowed_cstr_to_str(ptr) })
+        Ok(borrowed_cstr_to_string(ptr))
     }
 
     /// Reads a channel variable into a caller-supplied byte buffer.
@@ -1201,14 +1203,13 @@ impl Channel {
 
     /// A human-readable summary of the channel's set `CF_*` flags.
     ///
-    /// Wraps `switch_channel_get_flag_string`. The returned string borrows channel-backed storage
-    /// and is tied to `&self`.
-    pub fn flag_string<'a>(self) -> Option<&'a str> {
+    /// Wraps `switch_channel_get_flag_string`. The value is copied into an owned `String`.
+    pub fn flag_string(self) -> Option<String> {
         // SAFETY: `self.raw` is a live channel. The returned pointer is null or a channel-backed
         // C string valid while `self` is live.
         let ptr = unsafe { sys::switch_channel_get_flag_string(self.raw.as_ptr()) };
-        // SAFETY: `ptr` is null or a channel-backed C string valid for the lifetime of `&self`.
-        unsafe { borrowed_cstr_to_str(ptr) }
+        // SAFETY: `ptr` is null or a channel-backed C string valid for the duration of this call.
+        borrowed_cstr_to_string(ptr)
     }
 
     // ----- Capabilities --------------------------------------------------------
@@ -1249,14 +1250,13 @@ impl Channel {
 
     /// A human-readable summary of the channel's set `CC_*` capabilities.
     ///
-    /// Wraps `switch_channel_get_cap_string`. The returned string borrows channel-backed storage
-    /// and is tied to `&self`.
-    pub fn cap_string<'a>(self) -> Option<&'a str> {
+    /// Wraps `switch_channel_get_cap_string`. The value is copied into an owned `String`.
+    pub fn cap_string(self) -> Option<String> {
         // SAFETY: `self.raw` is a live channel. The returned pointer is null or a channel-backed
         // C string valid while `self` is live.
         let ptr = unsafe { sys::switch_channel_get_cap_string(self.raw.as_ptr()) };
-        // SAFETY: `ptr` is null or a channel-backed C string valid for the lifetime of `&self`.
-        unsafe { borrowed_cstr_to_str(ptr) }
+        // SAFETY: `ptr` is null or a channel-backed C string valid for the duration of this call.
+        borrowed_cstr_to_string(ptr)
     }
 
     // ----- Private (opaque pointer) storage ------------------------------------

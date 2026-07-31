@@ -11,7 +11,14 @@ name = "ai_agent_seat"
 crate-type = ["cdylib"]
 
 [dependencies]
-fswtch = { git = "https://github.com/gqf2008/fswtch-rs", tag = "v0.4.1" }
+# Path dep: the git+tag form (which `[patch]` redirects here anyway) would
+# force cargo to fetch a tag that doesn't exist until after this release is
+# pushed. The `[patch]` section below still redirects vox-seat's git fswtch
+# deps to this same local path.
+fswtch = { path = "crates/fswtch" }
+# FireRedVAD-Stream-VAD inference (standalone, no FreeSWITCH symbols) — used by
+# the shared aec_vad source when `backend = firered`. Same dep as mod_voice_seat.
+fswtch-vad = { path = "crates/fswtch-vad" }
 agent = { path = "/Users/sqb/Documents/GitHub/vox-seat/crates/agent" }
 voice-core = { path = "/Users/sqb/Documents/GitHub/vox-seat/crates/voice-core" }
 kameo = "0.21"
@@ -41,6 +48,7 @@ members = [
     "crates/fswtch",
     "crates/fswtch-sys",
     "crates/fswtch-src",
+    "crates/fswtch-unicast",
 ]
 resolver = "3"
 
@@ -48,7 +56,7 @@ resolver = "3"
 fswtch = { path = "crates/fswtch" }
 
 [workspace.package]
-version = "0.5.3"
+version = "0.6.0"
 edition = "2024"
 authors = ["高庆丰 <gao.qingfeng@gmail.com>"]
 license = "MIT"

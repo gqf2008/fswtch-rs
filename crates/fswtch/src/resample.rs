@@ -534,12 +534,19 @@ impl Agc {
     ///
     /// `switch_agc_set_token` is not documented to copy its argument, so the bytes are retained by
     /// this [`Agc`] (in `self.tokens`) for the handle's lifetime and the stored pointer stays valid.
+    /// Only the most recent token is kept — the AGC holds one pointer, so a per-frame re-set must
+    /// not grow `self.tokens` without bound.
     pub fn set_token(&mut self, token: impl AsRef<str>) -> Result<()> {
         let token = cstring(token)?;
         // SAFETY: `self.raw` is a live AGC handle; `token` is a valid C string whose storage is
         // owned by `self.tokens` for the AGC's lifetime.
         unsafe { sys::switch_agc_set_token(self.raw.as_ptr(), token.as_ptr()) };
-        self.tokens.push(token);
+        match self.tokens.last_mut() {
+            // Replace the previous token: after `switch_agc_set_token` above
+            // the AGC points at the new buffer, so the old one is dead.
+            Some(slot) => *slot = token,
+            None => self.tokens.push(token),
+        }
         Ok(())
     }
 

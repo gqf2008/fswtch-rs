@@ -42,6 +42,12 @@ use crate::aec_vad::vad::{SpeechEvent, SpeechSink, VadConfig};
 
 const LOG_TAG: &str = "ai_agent_seat";
 
+/// Set by `switch_module_shutdown` before teardown begins. `outgoing_channel`
+/// (and `actor::init_call`, as a race backstop) refuse new legs once set — a
+/// bridge racing the unload would otherwise create a leg whose media
+/// callbacks keep running after the cdylib is dlclose'd.
+pub(crate) static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+
 /// Hard cap on a single accumulating speech segment, in samples at the
 /// pipeline rate (16 kHz). See `mod_voice_seat/src/bug.rs` for rationale —
 /// stops runaway growth at ~30 s; overflow is dropped (segment ships truncated).
@@ -93,6 +99,12 @@ pub struct CallState {
     /// Sender to the CallActor's speech-drain task. Completed turns + barge-in
     /// signals cross here. Bounded; full channel drops the turn (logged).
     speech_tx: mpsc::Sender<SpeechSignal>,
+    /// Optional continuous-PCM tap for the Qwen-Audio-Realtime engine
+    /// (smart_turn mode). Mirrors mod_voice_seat. None in non-realtime
+    /// pipeline modes.
+    realtime_tx: Option<mpsc::Sender<Vec<i16>>>,
+    /// RMS threshold for the realtime tap gate (stored for write_frame access).
+    min_speech_rms: f32,
     /// Shared buffer between CallState and the sink closure inside VadBug. The
     /// sink pushes SpeechEvents here under try_lock; `write_frame` drains it
     /// right after `process_capture` returns. Contention impossible (single
@@ -131,6 +143,8 @@ impl CallState {
         ai_speaking: Arc<AtomicBool>,
         paused: Arc<AtomicBool>,
         aec_cfg: voice_core::config::AecConfig,
+        realtime_tx: Option<mpsc::Sender<Vec<i16>>>,
+        vad_detection_enabled: bool,
     ) -> Self {
         // Shared event buffer: the sink closure (runs inside process_capture
         // on the FS media thread) pushes SpeechEvents here; write_frame drains
@@ -154,12 +168,22 @@ impl CallState {
             vad_cfg,
             min_speech_rms,
             Some(speech_sink),
+            vad_detection_enabled,
         ) {
             Ok(b) => {
-                if let Some(reason) = b.vad_error().map(str::to_owned) {
+                if let Some((reason, fatal)) = b.vad_error() {
+                    let reason = reason.to_owned();
+                    let sev = if fatal { "fatal" } else { "degraded" };
                     fswtch::log_warning(
                         LOG_TAG,
-                        format!("VAD init failed (disabled): {reason} — {channel_name}"),
+                        format!("VAD init {sev}: {reason} — {channel_name}"),
+                    );
+                    crate::aec_vad::events::fire_init_failed(
+                        session,
+                        &unique_id,
+                        &channel_name,
+                        &reason,
+                        fatal,
                     );
                 }
                 fswtch::log_info(
@@ -206,6 +230,8 @@ impl CallState {
             aec_frame_size: 0,
             aec_mismatch_warned: AtomicBool::new(false),
             speech_tx,
+            realtime_tx,
+            min_speech_rms,
             pending,
             pre_roll: VecDeque::with_capacity(pre_roll_samples),
             pre_roll_samples,
@@ -243,6 +269,15 @@ impl CallState {
         let fs = pcm.len();
         if fs == 0 || (!cfg.enabled && !cfg.ns_enabled && !cfg.agc_enabled) {
             return false;
+        }
+        // Ensure the AGC-only scratch buffer covers this frame. The speex
+        // (re)build below resizes `aec_out` only when `enabled || ns_enabled`;
+        // an AGC-only config (device does its own AEC/NS) never enters it, so
+        // without this the `aec_out[..fs]` slice below would panic on the
+        // first frame of every call (empty Vec) — degrading to a dropped
+        // channel via the catch_unwind boundary.
+        if self.aec_out.len() < fs {
+            self.aec_out.resize(fs, 0);
         }
         // (Re)build the speex chain on first frame or frame-size change.
         if (cfg.enabled || cfg.ns_enabled) && (self.preproc.is_none() || self.aec_frame_size != fs)
@@ -387,7 +422,15 @@ impl CallState {
                     if !self.logged_first_read.swap(true, Ordering::Relaxed) {
                         fswtch::log_info(LOG_TAG, "speech: first voiced_start");
                     }
-                    let _ = self.speech_tx.try_send(SpeechSignal::VoicedStart);
+                    // A full channel here drops the VoicedStart signal (this
+                    // turn's audio is already lost) — log it so the loss is
+                    // observable instead of silent.
+                    if self.speech_tx.try_send(SpeechSignal::VoicedStart).is_err() {
+                        fswtch::log_debug(
+                            LOG_TAG,
+                            "speech channel full/closed — VoicedStart dropped",
+                        );
+                    }
                     self.collecting = true;
                     self.speech_capped_warned.store(false, Ordering::Relaxed);
                     self.speech_buf.clear();
@@ -414,12 +457,18 @@ impl CallState {
                         audio: audio_16k,
                         confirmed: false,
                     };
-                    if let Err(mpsc::error::TrySendError::Full(_)) =
-                        self.speech_tx.try_send(SpeechSignal::Turn(turn))
-                    {
-                        fswtch::log_warning(LOG_TAG, "speech channel full — turn dropped");
-                    } else {
-                        let _ = self.turns_emitted.fetch_add(1, Ordering::Relaxed);
+                    match self.speech_tx.try_send(SpeechSignal::Turn(turn)) {
+                        Ok(()) => {
+                            let _ = self.turns_emitted.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            fswtch::log_warning(LOG_TAG, "speech channel full — turn dropped");
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                            // Actor already stopped (hangup in progress) —
+                            // nothing to deliver; don't count the turn.
+                            fswtch::log_debug(LOG_TAG, "speech channel closed — turn dropped");
+                        }
                     }
                 }
                 SpeechEvent::BargeIn { voiced_ms } => {
@@ -493,6 +542,13 @@ impl EndpointIoRoutines for AiAgent {
         endpoint: &EndpointInterfaceRef,
         flags: OriginateFlag,
     ) -> OutgoingResult {
+        if SHUTTING_DOWN.load(Ordering::Relaxed) {
+            fswtch::log_warning(
+                LOG_TAG,
+                "outgoing_channel: refusing leg during module shutdown",
+            );
+            return OutgoingResult::refused();
+        }
         let Some(new_session) = request_session(endpoint, CallDirection::OUTBOUND, flags) else {
             fswtch::log_error(LOG_TAG, "outgoing_channel: request_session returned null");
             return OutgoingResult::refused();
@@ -630,6 +686,17 @@ impl EndpointIoRoutines for AiAgent {
             .as_mut()
             .map(|a| a.take_cleaned_16k())
             .unwrap_or_default();
+        // Realtime tap: RMS-gated forward of cleaned 16 kHz audio to the
+        // Qwen-Audio-Realtime engine (mirrors mod_voice_seat::bug).
+        if let Some(tx) = &st.realtime_tx
+            && !cleaned_16k.is_empty()
+        {
+            let sum_sq: f64 = cleaned_16k.iter().map(|&s| (s as f64).powi(2)).sum();
+            let rms = ((sum_sq / cleaned_16k.len() as f64).sqrt() / 32768.0) as f32;
+            if rms >= st.min_speech_rms {
+                let _ = tx.try_send(cleaned_16k.clone());
+            }
+        }
         let segment_ref: &[i16] = if cleaned_16k.is_empty() {
             pcm
         } else {
@@ -641,14 +708,21 @@ impl EndpointIoRoutines for AiAgent {
                 let room = MAX_SPEECH_SAMPLES - st.speech_buf.len();
                 st.speech_buf
                     .extend_from_slice(&segment_ref[..segment_ref.len().min(room)]);
-            } else if !st.speech_capped_warned.swap(true, Ordering::Relaxed) {
-                fswtch::log_warning(
-                    LOG_TAG,
-                    format!(
-                        "speech segment hit {}-sample cap; truncating",
-                        MAX_SPEECH_SAMPLES
-                    ),
-                );
+            } else {
+                // Cap hit: reset engine streaming state (bounds FireRedVAD's
+                // internal speech_audio which grows unbounded when stuck).
+                if let Some(vad) = st.vad.as_mut() {
+                    vad.reset_vad();
+                }
+                if !st.speech_capped_warned.swap(true, Ordering::Relaxed) {
+                    fswtch::log_warning(
+                        LOG_TAG,
+                        format!(
+                            "speech segment hit {}-sample cap; truncated + engine reset",
+                            MAX_SPEECH_SAMPLES
+                        ),
+                    );
+                }
             }
         }
         // Advance segment state from events the inline VAD just fired.
@@ -746,6 +820,8 @@ impl EndpointIoRoutines for AiAgent {
             return SUCCESS;
         };
         if let Some((_, state)) = CALLS.remove(&uuid) {
+            // 计数:detach 回调已跑完,unload 的媒体等待可以放行。
+            crate::runtime::media_detach();
             let s = state.tts.stats();
             fswtch::log_info(
                 LOG_TAG,

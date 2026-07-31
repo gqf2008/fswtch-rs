@@ -44,7 +44,7 @@ fn db_result(code: i32) -> Result<()> {
 /// # use fswtch::CoreDb;
 /// let db = CoreDb::open(":memory:")?;
 /// db.exec("CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT)")?;
-/// let stmt = db.prepare("INSERT INTO t(name) VALUES (?)")?;
+/// let mut stmt = db.prepare("INSERT INTO t(name) VALUES (?)")?;
 /// stmt.bind_text(1, "alice")?;
 /// stmt.step()?;
 /// assert_eq!(db.changes(), 1);

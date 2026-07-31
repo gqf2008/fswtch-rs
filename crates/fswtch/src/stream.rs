@@ -27,13 +27,22 @@ impl Stream {
     pub fn write_bytes(&mut self, bytes: &[u8]) -> Result<()> {
         let raw = self.raw.as_ptr();
         // SAFETY: `self.raw` is guaranteed valid by `Stream::from_raw`'s caller contract.
-        let Some(write) = (unsafe { &*raw }).raw_write_function else {
-            return Err(SwitchError(GENERR));
-        };
-
-        // SAFETY: FreeSWITCH's stream writer accepts the stream handle and a byte buffer valid for
-        // the duration of the call.
-        let status = unsafe { write(raw, bytes.as_ptr().cast_mut(), bytes.len()) };
+        let stream = unsafe { &*raw };
+        if let Some(write) = stream.raw_write_function {
+            // SAFETY: FreeSWITCH's raw stream writer accepts the stream handle and a byte buffer
+            // valid for the duration of the call.
+            let status = unsafe { write(raw, bytes.as_ptr().cast_mut(), bytes.len()) };
+            return status_to_result(status);
+        }
+        // Fall back to the string writer: some streams (e.g. ESL-created
+        // streams) only install `write_function`. It takes a NUL-terminated
+        // string, so bytes with interior NULs cannot be represented — treat
+        // them as an error rather than silently truncating.
+        let write_str = stream.write_function.ok_or(SwitchError(GENERR))?;
+        let cstr = std::ffi::CString::new(bytes).map_err(|_| SwitchError(GENERR))?;
+        // SAFETY: FreeSWITCH's string writer accepts the stream handle and a valid NUL-terminated
+        // string for the duration of the call.
+        let status = unsafe { write_str(raw, cstr.as_ptr()) };
         status_to_result(status)
     }
 

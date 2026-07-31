@@ -307,27 +307,35 @@ impl<'a> IvrMenuConfig<'a> {
 ///
 /// Created from a [`Pool`] via [`IvrMenu::new`] (which calls `switch_ivr_menu_init`). The menu may
 /// be a sub-menu of another `IvrMenu` (pass the parent to [`IvrMenu::new_sub`]); the parent must
-/// outlive the child. On drop the menu stack is freed with `switch_ivr_menu_stack_free`.
+/// outlive the child. Only the **top-level** menu owns the menu stack:
+/// `switch_ivr_menu_stack_free` frees the whole stack and is a no-op for
+/// non-top-level menus (see switch_ivr.h), so a sub-menu's `Drop` must not
+/// free — otherwise the parent (and the rest of the stack) would dangle and
+/// the parent's own `Drop` would double-free.
 pub struct IvrMenu {
     raw: NonNull<sys::switch_ivr_menu_t>,
+    /// Whether this menu is the top of its stack and therefore owns the
+    /// stack's memory (only top-level menus call `switch_ivr_menu_stack_free`).
+    owns_stack: bool,
 }
 
 impl IvrMenu {
     /// Creates a new top-level IVR menu from `config`, allocating against `pool`.
     pub fn new(pool: &Pool, config: &IvrMenuConfig<'_>) -> Result<Self> {
-        Self::build(std::ptr::null_mut(), pool, config)
+        Self::build(std::ptr::null_mut(), pool, config, true)
     }
 
     /// Creates a sub-menu of `parent`, inheriting its pool-backed storage. `parent` must outlive
-    /// the returned menu.
+    /// the returned menu, and only the parent (the top-level menu) frees the stack on drop.
     pub fn new_sub(parent: &IvrMenu, pool: &Pool, config: &IvrMenuConfig<'_>) -> Result<Self> {
-        Self::build(parent.raw.as_ptr(), pool, config)
+        Self::build(parent.raw.as_ptr(), pool, config, false)
     }
 
     fn build(
         main: *mut sys::switch_ivr_menu_t,
         pool: &Pool,
         config: &IvrMenuConfig<'_>,
+        owns_stack: bool,
     ) -> Result<Self> {
         let name = cstring(config.name)?;
         let greeting = cstring(config.greeting_sound)?;
@@ -369,7 +377,7 @@ impl IvrMenu {
         status_to_result(status)?;
         // SAFETY: `switch_ivr_menu_init` returned SUCCESS, so `new_menu` is non-null.
         let raw = NonNull::new(new_menu).ok_or(crate::SwitchError(crate::GENERR))?;
-        Ok(Self { raw })
+        Ok(Self { raw, owns_stack })
     }
 
     /// The underlying `switch_ivr_menu_t *`. Valid for as long as this `IvrMenu` is alive.
@@ -450,6 +458,11 @@ impl IvrMenu {
 
 impl Drop for IvrMenu {
     fn drop(&mut self) {
+        if !self.owns_stack {
+            // Sub-menus are stack members owned by their top-level parent —
+            // freeing them here would dangle the parent and double-free it.
+            return;
+        }
         // SAFETY: `self.raw` was created by `switch_ivr_menu_init` and has not been freed yet;
         // `switch_ivr_menu_stack_free` tears down the menu stack and is safe to call once.
         let _ = unsafe { sys::switch_ivr_menu_stack_free(self.raw.as_ptr()) };
@@ -1516,9 +1529,17 @@ impl Session {
                 dh,
             )
         };
-        // SAFETY: `peer` was just produced by FreeSWITCH as a live session when non-null.
-        let peer = unsafe { Session::from_raw(peer) };
+        // Check status BEFORE wrapping `peer` — a failed originate must not
+        // hand the caller a Session that implies read-lock ownership. (FS
+        // documents `peer` stays NULL on failure; if a future version ever
+        // returns a non-NULL peer on failure its read lock cannot be safely
+        // released here either — unlocking a lock the caller never acquired
+        // is pthread UB — so the session would leak. The wrap would make it
+        // worse by asserting ownership.)
         status_to_result(status)?;
+        // SAFETY: on success `peer` is a live, read-locked session (see
+        // `OriginateOutcome::peer` lock-ownership docs).
+        let peer = unsafe { Session::from_raw(peer) };
         Ok(OriginateOutcome {
             peer,
             cause: Cause::from_raw(cause),
