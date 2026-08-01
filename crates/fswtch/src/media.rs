@@ -261,15 +261,33 @@ impl MediaBug {
         )))
     }
 
+    /// Atomically claim the terminal close. Returns `true` if this clone won the claim (the
+    /// handle was live and is now marked closing); `false` if it was already dead/claimed, in
+    /// which case the caller must no-op.
+    fn claim_close(&self) -> bool {
+        self.alive.swap(false, Ordering::Relaxed)
+    }
+
+    /// Roll back a claimed close after the FFI call failed (the bug is still attached, so the
+    /// handle set must stay live for a retry).
+    fn unclaim_close(&self) {
+        self.alive.store(true, Ordering::Relaxed);
+    }
+
     /// Destroys the bug. After this **all** `MediaBug` clones referencing it are invalid — do not
     /// use them. `destroy` = fully free (true) vs detach only (false). Normally FreeSWITCH
     /// manages bug lifetime via the close callback; this is an escape hatch. Idempotent: closing
     /// an already-closed bug (e.g. destroyed by a handler panic) is a no-op `Ok`.
+    ///
+    /// `alive` is cleared only after the FFI close **succeeds**. A failed close leaves the bug
+    /// attached, so the flag is restored and a surviving clone can retry — clearing it upfront
+    /// would permanently disable the handle while the bug is still live.
     pub fn close(self, destroy: bool) -> Result<()> {
-        if !self.alive.load(Ordering::Relaxed) {
+        // Claim the terminal close atomically: exactly one clone proceeds; the rest observe the
+        // flag already dead and no-op.
+        if !self.claim_close() {
             return Ok(());
         }
-        self.alive.store(false, Ordering::Relaxed);
         let mut ptr = self.raw.as_ptr();
         let destroy = if destroy {
             sys::switch_bool_t_SWITCH_TRUE
@@ -278,9 +296,15 @@ impl MediaBug {
         };
         // SAFETY: `ptr` is a live bug handle; `&mut ptr` is a valid `*mut *mut`; on success the
         // bug is freed and `ptr` is NULL'd.
-        status_to_result(call_ffi!(sys::switch_core_media_bug_close(
+        let result = status_to_result(call_ffi!(sys::switch_core_media_bug_close(
             &mut ptr, destroy
-        )))
+        )));
+        if result.is_err() {
+            // FFI failed: the bug was not destroyed; restore liveness so a surviving clone can
+            // close it (or the handle set stays consistent with the still-attached bug).
+            self.unclaim_close();
+        }
+        result
     }
 }
 
@@ -919,10 +943,14 @@ impl Session {
         }))
     }
 
-    /// Removes `bug` from this session. The `MediaBug` handle (and all clones) is invalid
+    /// Removes `bug` from this session — detaches it, but does NOT destroy it:
+    /// `switch_core_media_bug_remove` only unlinks the bug from the session; the handler state
+    /// and `switch_media_bug_t` are freed by [`MediaBug::close`] (the terminal destructor).
+    /// Callers must therefore still call `bug.close(true)` after removing — clearing `alive`
+    /// here would make that `close` a no-op and leak the state for the process lifetime.
+    /// The `MediaBug` handle (and all clones) must not be used for anything except `close`
     /// afterwards.
     pub fn remove_media_bug(self, bug: &mut MediaBug) -> Result<()> {
-        bug.alive.store(false, Ordering::Relaxed);
         let mut ptr = bug.raw.as_ptr();
         // SAFETY: live session; `bug.raw` is a live bug; `&mut ptr` is a valid `*mut *mut`.
         let status = call_ffi!(sys::switch_core_media_bug_remove(self.as_ptr(), &mut ptr));
@@ -1025,4 +1053,53 @@ pub(crate) fn frame_dup(
 ) -> Result<()> {
     // SAFETY: `orig` live; `&mut clone` valid out.
     status_to_result(unsafe { sys::switch_frame_dup(orig, clone) })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ptr::NonNull;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+
+    /// A handle whose `raw` is dangling: safe to build, and only usable in tests that never
+    /// dereference it (the alive-flag paths below never touch `raw`).
+    fn flagged_bug(alive: bool) -> MediaBug {
+        MediaBug {
+            raw: NonNull::dangling(),
+            alive: Arc::new(AtomicBool::new(alive)),
+        }
+    }
+
+    /// `close` on an already-dead handle is a no-op `Ok` and never touches the FFI pointer
+    /// (this is the idempotency guarantee after a handler panic or a previous close).
+    #[test]
+    fn close_on_already_dead_handle_is_noop() {
+        let bug = flagged_bug(false);
+        let alive = Arc::clone(&bug.alive);
+        assert!(bug.close(true).is_ok());
+        assert!(!alive.load(Ordering::Relaxed));
+    }
+
+    /// The close claim is exclusive (at most one clone proceeds) and a failed FFI close —
+    /// simulated by the claim/rollback pair — restores liveness so a surviving clone can retry.
+    #[test]
+    fn close_claim_is_exclusive_and_rollback_restores_liveness() {
+        let bug = flagged_bug(true);
+        let alive = Arc::clone(&bug.alive);
+
+        // First claim wins and marks the handle closing.
+        assert!(bug.claim_close());
+        assert!(!alive.load(Ordering::Relaxed));
+
+        // A concurrent clone's claim loses: no-op path.
+        assert!(!bug.claim_close());
+
+        // FFI failure → rollback: liveness restored, a retry claim succeeds.
+        bug.unclaim_close();
+        assert!(alive.load(Ordering::Relaxed));
+        assert!(bug.claim_close());
+        assert!(!alive.load(Ordering::Relaxed));
+    }
 }
