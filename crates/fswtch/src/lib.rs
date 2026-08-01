@@ -136,8 +136,8 @@ pub use xml::*;
 
 /// Internal helper: runs an FFI callback body inside `catch_unwind` and logs any panic via
 /// `log_error`. This macro is not part of the public API; it exists so `api_callback!`,
-/// `app_callback!`, `chat_callback!`, `event_callback!`, and `module_load!` share one
-/// panic-isolation implementation.
+/// `app_callback!`, `chat_callback!`, `event_callback!`, `module_load!`,
+/// `module_shutdown!`, and `module_runtime!` share one panic-isolation implementation.
 #[macro_export]
 #[doc(hidden)]
 macro_rules! __panic_boundary {
@@ -328,6 +328,45 @@ macro_rules! module_load {
                         Err(error) => error.status(),
                     }
                 }
+            }
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! module_shutdown {
+    (fn $name:ident() $body:block) => {
+        // Returns `$crate::Status` directly at the FFI boundary (repr-transparent over
+        // `switch_status_t`, ABI-identical); no pointer params, so this is a plain
+        // `extern "C" fn` (no `unsafe`), matching `module_exports!`'s
+        // `Option<extern "C" fn() -> $crate::Status>` field.
+        // The whole body is wrapped in `catch_unwind` so a panic cannot unwind across the
+        // `extern "C"` boundary into FreeSWITCH (UB / aborts the whole FS process). On panic
+        // it logs via `fswtch::log_error` and returns `Status::GENERR` — mirroring the other
+        // `*_callback!` / `module_load!` trampolines.
+        extern "C" fn $name() -> $crate::Status {
+            $crate::__panic_boundary! {
+                fn_name = $name,
+                label = "module shutdown",
+                on_panic = $crate::Status::GENERR,
+                body = $body
+            }
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! module_runtime {
+    (fn $name:ident() $body:block) => {
+        // Same boundary as `module_shutdown!`: a plain `extern "C" fn() -> Status`
+        // (repr-transparent over `switch_status_t`, ABI-identical), body wrapped in
+        // `catch_unwind` via `__panic_boundary!`.
+        extern "C" fn $name() -> $crate::Status {
+            $crate::__panic_boundary! {
+                fn_name = $name,
+                label = "module runtime",
+                on_panic = $crate::Status::GENERR,
+                body = $body
             }
         }
     };

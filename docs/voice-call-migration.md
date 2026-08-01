@@ -315,6 +315,19 @@ extern "C" fn switch_module_shutdown() -> fswtch::Status { ... }
 
 `extern "C"` 本身保留(FS module ABI 必需),但 `unsafe` 修饰符删掉。
 
+> 更优:fork 现已提供 `fswtch::module_shutdown!`(以及 `module_runtime!`)trampoline 宏,
+> 与 `module_load!` 一致地自动包 `catch_unwind`。新模块直接:
+>
+> ```rust
+> fswtch::module_shutdown! {
+>     fn switch_module_shutdown() {
+>         // ... 返回 fswtch::SUCCESS 的 safe body
+>     }
+> }
+> ```
+>
+> 参考 `ai-agent-seat` / `fswtch-unicast` / `mod_lifecycle` 示例。
+
 ### 3. `unsafe impl Send/Sync`(如有,可保留)
 
 voice-call 若有跨线程传递 `!Send` 资源(resampler、event binder 句柄)会留下

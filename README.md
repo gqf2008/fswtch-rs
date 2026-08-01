@@ -50,7 +50,7 @@ modules  ──────────────▶  examples/* + ai-agent-se
 Invariants enforced by construction:
 
 - `fswtch::sys` is `pub(crate)` — no `*-sys` type appears in any documented signature.
-- Every `*_callback!` / `module_load!` body runs inside `catch_unwind`; on panic it logs and returns `Status::GENERR`, never unwinding into FreeSWITCH.
+- Every `*_callback!` / `module_load!` / `module_shutdown!` / `module_runtime!` body runs inside `catch_unwind`; on panic it logs and returns `Status::GENERR`, never unwinding into FreeSWITCH.
 - `Status` is `#[repr(transparent)]` over `switch_status_t`, so `extern "C" fn() -> Status` is ABI-identical to what FreeSWITCH expects.
 
 ## Quick start
@@ -87,8 +87,9 @@ fswtch::module_load! {
 ```
 
 The macros (`module_exports!`, `module_load!`, `api_callback!`, `app_callback!`,
-`chat_callback!`, `event_callback!`) take pointee-erased parameters and expand
-to `sys`-free code at the call site — that is how the module stays `unsafe`-free.
+`chat_callback!`, `event_callback!`, `module_shutdown!`, `module_runtime!`)
+expand to `sys`-free code at the call site — that is how the module stays
+`unsafe`-free. (`module_shutdown!` / `module_runtime!` take no parameters.)
 
 ## Build
 

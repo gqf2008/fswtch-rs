@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use fswtch::{SUCCESS, Status};
+use fswtch::SUCCESS;
 
 static LOADS: AtomicUsize = AtomicUsize::new(0);
 static RUNTIME_TICKS: AtomicUsize = AtomicUsize::new(0);
@@ -43,19 +43,24 @@ fswtch::module_load! {
     }
 }
 
-// FreeSWITCH invokes runtime callbacks using the module function-table ABI. `module_exports!`
-// bridges this safe `extern "C" fn` (returning `fswtch::Status`) into the raw C function-table
-// layout internally, so module authors write `-> fswtch::Status` and never touch `sys`.
-extern "C" fn switch_module_runtime() -> Status {
-    RUNTIME_TICKS.fetch_add(1, Ordering::Relaxed);
-    fswtch::log_info("mod_lifecycle", "runtime tick");
-    SUCCESS
+// FreeSWITCH invokes runtime callbacks through the module function-table ABI.
+// `module_runtime!` generates the `extern "C" fn` trampoline (returning `fswtch::Status`,
+// repr-transparent over `switch_status_t`) and wraps the body in catch_unwind — module
+// authors write a plain `-> fswtch::Status` body and never touch `sys`.
+fswtch::module_runtime! {
+    fn switch_module_runtime() {
+        RUNTIME_TICKS.fetch_add(1, Ordering::Relaxed);
+        fswtch::log_info("mod_lifecycle", "runtime tick");
+        SUCCESS
+    }
 }
 
-// FreeSWITCH invokes shutdown callbacks using the module function-table ABI; `module_exports!`
-// bridges this safe `extern "C" fn` (returning `fswtch::Status`) to the raw status return.
-extern "C" fn switch_module_shutdown() -> Status {
-    SHUTDOWNS.fetch_add(1, Ordering::Relaxed);
-    fswtch::log_info("mod_lifecycle", "shutdown callback invoked");
-    SUCCESS
+// FreeSWITCH invokes shutdown callbacks through the module function-table ABI.
+// `module_shutdown!` generates the trampoline with the same panic isolation.
+fswtch::module_shutdown! {
+    fn switch_module_shutdown() {
+        SHUTDOWNS.fetch_add(1, Ordering::Relaxed);
+        fswtch::log_info("mod_lifecycle", "shutdown callback invoked");
+        SUCCESS
+    }
 }

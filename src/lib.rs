@@ -146,38 +146,41 @@ fswtch::module_exports! {
     runtime = None,
 }
 
-extern "C" fn switch_module_shutdown() -> fswtch::Status {
-    // Order is critical: refuse-new-legs → unbind → hangup → clear calls →
-    // drain actors → stop. Each step is wrapped in the panic boundary
-    // individually: this is a raw extern "C" (no fswtch trampoline), so a
-    // panic unwinding out would abort the FS process — and a panicking early
-    // step must not skip the later ones (skipping hangup would leave live
-    // endpoint callbacks calling into unmapped code after dlclose).
-    // 0. Refuse new legs FIRST: a bridge racing the unload must not create a
-    //    CallState whose media callbacks outlive the dlclose'd cdylib.
-    io::SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Relaxed);
-    // 1. Unbind SECOND: after this no new `ai_agent::command` events can
-    //    arrive, so no new HangupCall/SendDtmf can be enqueued mid-drain.
-    let _ = boundary::catch_fs(event_sub::unbind);
-    // 2. Force-hangup every active ai_agent_seat channel so FS detaches
-    //    endpoint callbacks (kill_channel runs on the FS media thread) BEFORE
-    //    the cdylib is unmapped. Without this, a live read_frame/write_frame
-    //    callback would call into unmapped code → process crash.
-    let _ = boundary::catch_fs(runtime::hangup_active_calls);
-    // 3. Clear per-call state BEFORE the runtime drops. Dropping CallState
-    //    closes tts_rx + speech_tx → the CallActor's drain_speech_events task
-    //    exits cleanly, and any in-flight TTS WS Shutdown runs while the
-    //    runtime still lives. By now most channels are already hung up
-    //    (step 2), so this is mostly cleanup for any stragglers.
-    let _ = boundary::catch_fs(|| io::CALLS.clear());
-    // 4. Drain every live CallActor gracefully so on_stop runs (fires the
-    //    end-of-call transcript, aborts the speech-drain task) BEFORE the
-    //    runtime is dropped — otherwise Runtime::drop hard-aborts kameo
-    //    lifecycle tasks and on_stop is skipped, losing transcripts.
-    let _ = boundary::catch_fs(|| runtime::drain_actors(std::time::Duration::from_secs(5)));
-    // 5. Stop the runtime. Any actor that didn't finish on_stop in the drain
-    //    window is hard-aborted here.
-    let _ = boundary::catch_fs(runtime::stop);
-    fswtch::log_info("ai_agent_seat", "module unloaded, runtime dropped");
-    fswtch::SUCCESS
+fswtch::module_shutdown! {
+    fn switch_module_shutdown() {
+        // Order is critical: refuse-new-legs → unbind → hangup → clear calls →
+        // drain actors → stop. Each step is wrapped in the panic boundary
+        // individually, so a panicking early step must not skip the later ones
+        // (skipping hangup would leave live endpoint callbacks calling into
+        // unmapped code after dlclose). The `module_shutdown!` trampoline adds
+        // an outer catch_unwind as a last resort — a panic escaping the whole
+        // body can never unwind across the extern "C" boundary into FS.
+        // 0. Refuse new legs FIRST: a bridge racing the unload must not create a
+        //    CallState whose media callbacks outlive the dlclose'd cdylib.
+        io::SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Relaxed);
+        // 1. Unbind SECOND: after this no new `ai_agent::command` events can
+        //    arrive, so no new HangupCall/SendDtmf can be enqueued mid-drain.
+        let _ = boundary::catch_fs(event_sub::unbind);
+        // 2. Force-hangup every active ai_agent_seat channel so FS detaches
+        //    endpoint callbacks (kill_channel runs on the FS media thread) BEFORE
+        //    the cdylib is unmapped. Without this, a live read_frame/write_frame
+        //    callback would call into unmapped code → process crash.
+        let _ = boundary::catch_fs(runtime::hangup_active_calls);
+        // 3. Clear per-call state BEFORE the runtime drops. Dropping CallState
+        //    closes tts_rx + speech_tx → the CallActor's drain_speech_events task
+        //    exits cleanly, and any in-flight TTS WS Shutdown runs while the
+        //    runtime still lives. By now most channels are already hung up
+        //    (step 2), so this is mostly cleanup for any stragglers.
+        let _ = boundary::catch_fs(|| io::CALLS.clear());
+        // 4. Drain every live CallActor gracefully so on_stop runs (fires the
+        //    end-of-call transcript, aborts the speech-drain task) BEFORE the
+        //    runtime is dropped — otherwise Runtime::drop hard-aborts kameo
+        //    lifecycle tasks and on_stop is skipped, losing transcripts.
+        let _ = boundary::catch_fs(|| runtime::drain_actors(std::time::Duration::from_secs(5)));
+        // 5. Stop the runtime. Any actor that didn't finish on_stop in the drain
+        //    window is hard-aborted here.
+        let _ = boundary::catch_fs(runtime::stop);
+        fswtch::log_info("ai_agent_seat", "module unloaded, runtime dropped");
+        fswtch::SUCCESS
+    }
 }

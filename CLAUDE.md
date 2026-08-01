@@ -112,10 +112,12 @@ FREESWITCH_INCLUDE_DIR=/usr/include/freeswitch \
 invariant: **`fswtch::sys` is `pub(crate)`**. No `*-sys` type may appear in any
 documented public signature. This is enforced by construction:
 
-- All macros (`api_callback!`, `app_callback!`, `chat_callback!`,
-  `event_callback!`, `module_load!`, `module_exports!`) take pointee-erased
-  `*mut c_void` / `*const c_char` parameters and expand to **sys-free** code at
-  the downstream call site.
+- All callback macros (`api_callback!`, `app_callback!`, `chat_callback!`,
+  `event_callback!`, `module_load!`) take pointee-erased `*mut c_void` /
+  `*const c_char` parameters; `module_shutdown!` / `module_runtime!` take none
+  (module-table entry points, `extern "C" fn() -> Status`). `module_exports!`
+  materializes the interface table. All expand to **sys-free** code at the
+  downstream call site.
 - The one FFI struct the macros materialize (`module_exports!`'s module-interface
   table) is built through the `#[doc(hidden)] __ModuleFunctionTable` wrapper.
 - The `pub(crate) FFI-bridge` methods on wrapper types (raw `as_ptr`/`from_raw`,
@@ -129,7 +131,7 @@ wrapped — use `serde_json` in modules.
 
 ## Architecture: FFI callback macros and panic isolation
 
-Every `*_callback!` / `module_load!` body runs inside `__panic_boundary!`
+Every `*_callback!` / `module_load!` / `module_shutdown!` / `module_runtime!` body runs inside `__panic_boundary!`
 (`catch_unwind` + `AssertUnwindSafe`), so a Rust panic can never unwind across
 the `unsafe extern "C"` boundary into FreeSWITCH (which would abort the whole FS
 process). On panic, it logs via `fswtch::log_error` and returns
@@ -142,9 +144,9 @@ Consequences:
 - `Status` is `#[repr(transparent)]` over `switch_status_t`, so
   `extern "C" fn() -> Status` is ABI-identical to the `-> switch_status_t`
   FreeSWITCH expects — no `.raw()` conversion at the boundary.
-- Manual `extern "C" fn` module entry points (e.g. `switch_module_shutdown`)
-  must wrap their body in `catch_unwind` themselves — see the pattern in
-  `crates/fswtch-unicast/src/lib.rs`.
+- `module_shutdown!` / `module_runtime!` generate the remaining module-table
+  entry points with the same panic isolation, so no module needs a
+  hand-written `extern "C"` lifecycle fn.
 
 ## Architecture: endpoint I/O model (deployable modules)
 

@@ -45,30 +45,24 @@ fswtch::module_load! {
     }
 }
 
-/// Module shutdown function.
-pub extern "C" fn switch_module_shutdown() -> fswtch::Status {
-    // Panic boundary: an unwind escaping this `extern "C"` frame would abort
-    // the whole FreeSWITCH process. The teardown path can panic only in
-    // exotic cases (e.g. a poisoned runtime mutex), but catch it anyway and
-    // degrade to a logged GENERR.
-    std::panic::catch_unwind(switch_module_shutdown_inner).unwrap_or_else(|_| {
-        fswtch::log_error("fswtch_unicast", "panic during switch_module_shutdown");
-        fswtch::GENERR
-    })
-}
+fswtch::module_shutdown! {
+    fn switch_module_shutdown() {
+        // `module_shutdown!` wraps the body in catch_unwind, so a panic cannot
+        // unwind across the `extern "C"` boundary into FreeSWITCH (which would
+        // abort the whole process). The teardown path can panic only in exotic
+        // cases (e.g. a poisoned runtime mutex); it degrades to a logged GENERR.
+        tracing::info!("Shutting down fswtch_unicast module");
 
-fn switch_module_shutdown_inner() -> fswtch::Status {
-    tracing::info!("Shutting down fswtch_unicast module");
+        // Drop per-call state while the tokio runtime is still alive so UDP tasks
+        // can be aborted cleanly.
+        io::CALLS.clear();
 
-    // Drop per-call state while the tokio runtime is still alive so UDP tasks
-    // can be aborted cleanly.
-    io::CALLS.clear();
+        // Stop the runtime last to drain any abort-handling tasks.
+        crate::runtime::stop();
 
-    // Stop the runtime last to drain any abort-handling tasks.
-    crate::runtime::stop();
-
-    tracing::info!("fswtch_unicast module shutdown complete");
-    fswtch::SUCCESS
+        tracing::info!("fswtch_unicast module shutdown complete");
+        fswtch::SUCCESS
+    }
 }
 
 // ── tracing → FreeSWITCH switch_log_printf bridge ──────────────────────────
