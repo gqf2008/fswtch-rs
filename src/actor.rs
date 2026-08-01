@@ -2,7 +2,7 @@
 //!    双侧同改（同一 PR 成对出现）；A/B 对比结束后删除其中一个变体。
 
 //! Per-call actor launcher: spawns the `CallActor` (kameo) on the module's
-//! tokio runtime, wires the in-process control plane (FfiControl), and feeds
+//! tokio runtime, wires the in-process control plane (FswtchControl), and feeds
 //! it the speech + TTS channels via `SetupMedia`.
 
 use std::sync::Arc;
@@ -41,7 +41,7 @@ pub fn spawn_call_actor(
         return;
     };
 
-    let control: Arc<dyn CallControl> = Arc::new(crate::control::FfiControl);
+    let control: Arc<dyn CallControl> = Arc::new(crate::control::FswtchControl);
     let watchdog_uuid = uuid.clone();
 
     // Spawn the CallActor on the tokio runtime. AnswerCall creates the
@@ -87,7 +87,7 @@ pub fn spawn_call_actor(
 
     // Control-plane watchdog: optional max call duration. 0 = disabled
     // (LLM-driven hangup via tools is the primary teardown path). Routes
-    // through FfiControl (same path the real actor's control ops use).
+    // through FswtchControl (same path the real actor's control ops use).
     let max_call_secs = crate::config::get()
         .map(|c| c.voice_seat.max_call_secs)
         .unwrap_or(DEFAULT_MAX_CALL_SECS);
@@ -100,7 +100,7 @@ pub fn spawn_call_actor(
         );
         return;
     }
-    let control: Arc<dyn CallControl> = Arc::new(crate::control::FfiControl);
+    let control: Arc<dyn CallControl> = Arc::new(crate::control::FswtchControl);
     crate::runtime::spawn(async move {
         tokio::time::sleep(Duration::from_secs(max_call_secs)).await;
         match control.hangup(&watchdog_uuid).await {

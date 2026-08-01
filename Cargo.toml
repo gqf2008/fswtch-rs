@@ -19,6 +19,7 @@ fswtch = { path = "crates/fswtch" }
 # FireRedVAD-Stream-VAD inference (standalone, no FreeSWITCH symbols) — used by
 # the shared aec_vad source when `backend = firered`. Same dep as mod_voice_seat.
 fswtch-vad = { path = "crates/fswtch-vad" }
+fswtch-rt = { path = "crates/fswtch-rt" }
 agent = { path = "/Users/sqb/Documents/GitHub/vox-seat/crates/agent" }
 voice-core = { path = "/Users/sqb/Documents/GitHub/vox-seat/crates/voice-core" }
 kameo = "0.21"
@@ -48,6 +49,7 @@ members = [
     "crates/fswtch",
     "crates/fswtch-sys",
     "crates/fswtch-src",
+    "crates/fswtch-rt",
     "crates/fswtch-unicast",
 ]
 resolver = "3"

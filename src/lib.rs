@@ -177,10 +177,11 @@ fswtch::module_shutdown! {
         //    runtime is dropped — otherwise Runtime::drop hard-aborts kameo
         //    lifecycle tasks and on_stop is skipped, losing transcripts.
         let _ = boundary::catch_fs(|| runtime::drain_actors(std::time::Duration::from_secs(5)));
-        // 5. Stop the runtime. Any actor that didn't finish on_stop in the drain
-        //    window is hard-aborted here.
+        // 5. Unregister from the shared runtime (refcounted). If this was the
+        //    last user, the runtime is shut down here; any actor that didn't
+        //    finish on_stop in the drain window is hard-aborted then.
         let _ = boundary::catch_fs(runtime::stop);
-        fswtch::log_info("ai_agent_seat", "module unloaded, runtime dropped");
+        fswtch::log_info("ai_agent_seat", "module unloaded (shared runtime refcount decremented)");
         fswtch::SUCCESS
     }
 }

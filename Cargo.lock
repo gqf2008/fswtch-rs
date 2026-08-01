@@ -59,6 +59,7 @@ dependencies = [
  "bytes",
  "dashmap",
  "fswtch",
+ "fswtch-rt",
  "fswtch-vad",
  "kameo",
  "libc",
@@ -1070,6 +1071,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fswtch-rt"
+version = "0.7.0"
+dependencies = [
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "fswtch-src"
 version = "0.7.0"
 
@@ -1089,6 +1098,7 @@ dependencies = [
  "anyhow",
  "dashmap",
  "fswtch",
+ "fswtch-rt",
  "tokio",
  "tracing",
  "tracing-subscriber",

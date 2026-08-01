@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 fswtch = { path = "../fswtch" }
+fswtch-rt = { path = "../fswtch-rt" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "time", "net"] }
 anyhow = "1"
 tracing = "0.1"

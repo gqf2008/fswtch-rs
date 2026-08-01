@@ -23,6 +23,7 @@ live under `crates/`:
 - `crates/fswtch-apm-sys`: raw generated bindings to the vendored WebRTC audio-processing C++.
 - `crates/fswtch-vad`: standalone FireRedVAD-Stream-VAD inference (candle, CPU) — streaming endpoint detection. No FreeSWITCH symbols, no `fswtch`/`fswtch-sys` dependency (unlike `fswtch::Vad`). Reports `SpeechStart`/`SpeechEnd` facts; barge-in judgment is downstream.
 - `crates/fswtch-unicast`: deployable cdylib endpoint module bridging call media over a single raw-PCM UDP socket.
+- `crates/fswtch-rt`: process-shared tokio runtime built as a `dylib` — every deployable cdylib module shares ONE runtime/worker pool through it (`start`/`stop` are reference-counted).
 
 Both deployable modules (`ai-agent-seat` at the root, `crates/fswtch-unicast`)
 are cdylib endpoint modules. Their `[lib]` name and `module_exports! { module = … }`

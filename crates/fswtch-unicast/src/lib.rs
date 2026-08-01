@@ -113,8 +113,9 @@ impl Visit for FieldCollector {
 }
 
 fn init_tracing() {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("fswtch_unicast=info"));
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new("fswtch_unicast=info,fswtch_rt=info")
+    });
     let _ = tracing_subscriber::registry()
         .with(filter)
         .with(FsLogLayer)
