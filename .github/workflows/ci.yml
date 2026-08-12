@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [master, "fix/**", "feat/**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+# The default `bundled` build is headers-only, so `cargo check` / `clippy` type-check
+# every target (lib, tests, cdylib examples) without linking FreeSWITCH — no
+# FreeSWITCH install is needed. `cargo test` is intentionally NOT run here: the
+# cdylib examples link `switch_*` symbols and need a real FreeSWITCH import lib.
+jobs:
+  lint:
+    name: ${{ matrix.os }} — fmt / check / clippy
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # ubuntu: verifies the enum-signedness casts don't become redundant_cast on
+        # a non-splitting ABI, and compiles the WebRTC x86 SIMD TUs with GCC
+        # (-mavx2 -mfma). macos: verifies the CMake x86-only gate leaves Apple
+        # Silicon on the scalar path (no *_avx2.cc compiled).
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      # bindgen (fswtch-sys) needs libclang; cmake + a C++ toolchain (fswtch-apm-sys)
+      # are already present on the hosted runners.
+      - name: Install libclang (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev clang
+
+      - name: fmt
+        run: cargo fmt --all --check
+
+      - name: check
+        run: cargo check --workspace --all-targets
+
+      # Workspace lints deny unsafe_op_in_unsafe_fn + missing_safety_doc; the rest
+      # (incl. clippy::unnecessary_cast) are warnings. The signedness casts carry
+      # #[allow(clippy::unnecessary_cast)], so a clean log confirms they are not
+      # flagged as redundant on this ABI.
+      - name: clippy
+        run: cargo clippy --workspace --all-targets
