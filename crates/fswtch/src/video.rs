@@ -137,6 +137,7 @@ impl ImageFit {
 
     /// The underlying integer value.
     #[inline]
+    #[allow(clippy::unnecessary_cast)] // enum alias: u32 on Linux/macOS, i32 on MSVC
     pub const fn as_u32(self) -> u32 {
         self.0 as u32
     }
@@ -189,6 +190,7 @@ impl ImagePosition {
 
     /// The underlying integer value.
     #[inline]
+    #[allow(clippy::unnecessary_cast)] // enum alias: u32 on Linux/macOS, i32 on MSVC
     pub const fn as_u32(self) -> u32 {
         self.0 as u32
     }
@@ -226,6 +228,7 @@ impl Shade {
 
     /// The underlying integer value.
     #[inline]
+    #[allow(clippy::unnecessary_cast)] // enum alias: u32 on Linux/macOS, i32 on MSVC
     pub const fn as_u32(self) -> u32 {
         self.0 as u32
     }
