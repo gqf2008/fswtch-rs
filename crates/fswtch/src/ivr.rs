@@ -738,23 +738,29 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::unnecessary_cast)] // MSVC: bindgen splits tagged enums (enum_t=i32, flag_t=u32)
     fn media_flag_raw_roundtrip() {
         // from_raw/bits is a pure newtype pass-through, so every SMF_* constant survives a round
         // trip and equals its variant.
         assert_eq!(
             MediaFlag::NONE.bits(),
-            sys::switch_media_flag_enum_t_SMF_NONE
+            sys::switch_media_flag_enum_t_SMF_NONE as sys::switch_media_flag_t
         );
         assert_eq!(
             MediaFlag::FORCE.bits(),
-            sys::switch_media_flag_enum_t_SMF_FORCE
+            sys::switch_media_flag_enum_t_SMF_FORCE as sys::switch_media_flag_t
         );
         assert_eq!(
-            MediaFlag::from_raw(sys::switch_media_flag_enum_t_SMF_PRIORITY).bits(),
+            MediaFlag::from_raw(
+                sys::switch_media_flag_enum_t_SMF_PRIORITY as sys::switch_media_flag_t
+            )
+            .bits(),
             MediaFlag::PRIORITY.bits()
         );
         assert_eq!(
-            MediaFlag::from_raw(sys::switch_media_flag_enum_t_SMF_IMMEDIATE),
+            MediaFlag::from_raw(
+                sys::switch_media_flag_enum_t_SMF_IMMEDIATE as sys::switch_media_flag_t
+            ),
             MediaFlag::IMMEDIATE
         );
     }
@@ -771,13 +777,15 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::unnecessary_cast)] // MSVC: bindgen splits tagged enums (enum_t=i32, flag_t=u32)
     fn media_flag_bitor_assign() {
         let mut f = MediaFlag::ECHO_ALEG;
         f |= MediaFlag::ECHO_BLEG;
         assert_eq!(
             f.bits(),
-            sys::switch_media_flag_enum_t_SMF_ECHO_ALEG
-                | sys::switch_media_flag_enum_t_SMF_ECHO_BLEG
+            (sys::switch_media_flag_enum_t_SMF_ECHO_ALEG
+                | sys::switch_media_flag_enum_t_SMF_ECHO_BLEG)
+                as sys::switch_media_flag_t
         );
         assert!(f.contains(MediaFlag::ECHO_ALEG));
         assert!(f.contains(MediaFlag::ECHO_BLEG));
