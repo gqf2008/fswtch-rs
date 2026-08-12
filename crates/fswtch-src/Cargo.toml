@@ -13,6 +13,7 @@ include = [
     "freeswitch/src/include/**",
     "freeswitch/libs/apr/include/**",
     "freeswitch/libs/libteletone/src/**",
+    "freeswitch/libs/speexdsp/include/**",
 ]
 
 [package.metadata.docs.rs]
