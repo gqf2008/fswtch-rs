@@ -76,6 +76,14 @@ FREESWITCH_LIB_DIR=/usr/lib/freeswitch cargo build
 - The bundled feature does not compile or statically link FreeSWITCH itself.
 - `FREESWITCH_INCLUDE_DIR` must point at configured FreeSWITCH headers when using non-bundled bindgen; the build script expects `switch_am_config.h` to exist there.
 - `FREESWITCH_NO_PKG_CONFIG=1` disables `pkg-config` probing in `fswtch-sys`.
+- `FREESWITCH_LIB_DIR` links without pkg-config: the build script then emits
+  `link-lib=freeswitch` **and** `link-lib=speexdsp` (Windows FreeSWITCH embeds
+  speexdsp in `FreeSwitch.dll` without exporting it, so `fswtch`'s `speex.rs`
+  needs it directly). On Windows point it at a dir holding `freeswitch.lib` (a
+  copy of `FreeSwitchCore.lib`) + `speexdsp.lib`, and put the `FreeSwitch.dll`
+  dir on `PATH` to run linked binaries. See CLAUDE.md "Linking on Windows (MSVC)".
+- `fswtch-apm` (WebRTC AEC3) does not yet link on Windows x64 — the vendored tree
+  lacks the x86 SIMD/`cpu_info` TUs. The `fswtch` crates link and test green.
 
 ## Publishing
 

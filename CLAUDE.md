@@ -104,6 +104,34 @@ FREESWITCH_INCLUDE_DIR=/usr/include/freeswitch \
 # FREESWITCH_NO_PKG_CONFIG=1 disables pkg-config probing entirely.
 ```
 
+### Linking on Windows (MSVC)
+
+Windows has no pkg-config and no analogue of `-undefined dynamic_lookup`, so a
+module/example/test that links `switch_*` needs real import libraries. Given a
+Windows FreeSWITCH build (source `x64\Release` output):
+
+- `FREESWITCH_LIB_DIR` must point at a directory containing **`freeswitch.lib`**
+  (a copy of `FreeSwitchCore.lib`, the import lib for `FreeSwitch.dll`) **and
+  `speexdsp.lib`** (a copy of the statically-linked `libspeexdsp.lib` — Windows
+  FreeSWITCH embeds speexdsp in `FreeSwitch.dll` without exporting it, so
+  `fswtch`'s `speex.rs` needs it linked directly). `build.rs` emits both
+  `link-lib=freeswitch` and `link-lib=speexdsp` on this path.
+- The directory holding `FreeSwitch.dll` and its dependency DLLs (e.g.
+  `x64\Release`) must be on `PATH` for any linked binary to **run** (`cargo test`).
+
+With those set, `cargo build -p fswtch --examples` produces real `.dll` modules
+and `cargo test` links and runs the non-`live_fs` suite. Keep the default
+`bundled` headers for bindgen — they match the local ABI for everything fswtch
+links; only `switch_xml_idx` was not `dllexport`-visible (handled in `xml.rs` by
+walking the transparent `switch_xml.next` field instead).
+
+> **`fswtch-apm` does not yet link on Windows x64.** The vendored WebRTC
+> audio-processing tree only carries the base TUs; the x86 SIMD dispatch
+> references `*_SSE2`/`*_AVX2`/`cpu_info::Supports` symbols whose `.cc` files are
+> not vendored (on Apple Silicon they compile out, so it never surfaced). Closing
+> that needs vendoring the WebRTC x86 SIMD closure + `/arch` flags — tracked
+> separately. The `fswtch` crates themselves link and test green.
+
 ## Architecture: the layering contract
 
 `fswtch-sys` → `fswtch` → examples/modules. The single most important
