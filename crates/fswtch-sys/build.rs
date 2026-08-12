@@ -9,6 +9,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let Ok(lib_dir) = env::var("FREESWITCH_LIB_DIR") {
         println!("cargo:rustc-link-search=native={lib_dir}");
         println!("cargo:rustc-link-lib=freeswitch");
+        // fswtch's speex.rs references `speex_*` (SpeexEcho/Preprocess/Resampler). On ELF those
+        // resolve through libfreeswitch's transitive deps / default visibility; on Windows
+        // FreeSWITCH links speexdsp statically into FreeSwitch.dll without dllexport-ing it, so
+        // the import library cannot provide `speex_*` — link speexdsp explicitly. The import/
+        // static lib (`speexdsp.lib` / `libspeexdsp.so`) must be findable via `lib_dir` or the
+        // default search path.
+        println!("cargo:rustc-link-lib=speexdsp");
     } else if env::var_os("FREESWITCH_NO_PKG_CONFIG").is_none()
         && let Err(error) = pkg_config::Config::new().probe("freeswitch")
     {

@@ -150,9 +150,20 @@ impl<'a> XmlNode<'a> {
 
     /// Returns the `idx`-th child of this node.
     pub fn idx(self, index: i32) -> Option<Self> {
-        // SAFETY: `self.raw` live; plain int.
-        let child = unsafe { sys::switch_xml_idx(self.raw.as_ptr(), index) };
-        NonNull::new(child).map(Self::new)
+        // `switch_xml_idx` is `for (; xml && idx; idx--) xml = xml->next;` — a plain walk of the
+        // transparent `switch_xml.next` field. We reimplement it instead of calling the C function
+        // because `switch_xml_idx` is **not** `SWITCH_DECLARE`: it is exported on ELF by default
+        // visibility but absent from the Windows DLL's export table, so referencing it breaks
+        // Windows linking (LNK2019) for any module that pulls in this codegen unit.
+        let mut cur = self.raw.as_ptr();
+        let mut n = index;
+        // SAFETY: `cur` starts as the live `self.raw`; each step reads the public `next` field of
+        // a live `switch_xml` node. The walk stops at null, mirroring the C loop's `xml &&` guard.
+        while !cur.is_null() && n != 0 {
+            cur = unsafe { (*cur).next };
+            n -= 1;
+        }
+        NonNull::new(cur).map(Self::new)
     }
 
     /// Inserts this node into `dest` at `off`. Returns the inserted node.
