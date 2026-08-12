@@ -135,7 +135,7 @@ pub trait TaskHandler: 'static + Send {
 
 /// Behavioural flags passed to [`spawn`].
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub struct TaskFlags(pub(crate) sys::switch_scheduler_flag_t);
+pub struct TaskFlags(pub(crate) sys::switch_scheduler_flag_enum_t);
 
 impl TaskFlags {
     /// No special behaviour: the task runs on the scheduler thread, `cmd_arg` is owned by the
@@ -154,8 +154,9 @@ impl TaskFlags {
 
     /// `SSHF_FREE_ARG` is intentionally not exposed: it tells FreeSWITCH to `free()` the `cmd_arg`
     /// pointer, which would corrupt the Rust `Box` this crate stores there.
+    #[allow(clippy::unnecessary_cast)] // MSVC: bindgen splits tagged enums (enum_t=i32, flag_t=u32)
     pub(crate) const fn bits(self) -> sys::switch_scheduler_flag_t {
-        self.0
+        self.0 as sys::switch_scheduler_flag_t
     }
 }
 

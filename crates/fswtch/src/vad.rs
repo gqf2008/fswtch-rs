@@ -85,7 +85,7 @@ impl VadState {
     /// The underlying integer value.
     #[inline]
     pub const fn as_u32(self) -> u32 {
-        self.0
+        self.0 as u32
     }
 
     /// `true` when this state marks the start of speech (`START_TALKING` or `TALKING`).
@@ -253,7 +253,7 @@ impl Vad {
                     sys::switch_vad_process(
                         raw.as_ptr(),
                         pcm.as_mut_ptr(),
-                        pcm.len() as sys::switch_vad_state_t,
+                        pcm.len() as u32,
                     )
                 };
                 VadState::from_raw(state)

@@ -15,7 +15,7 @@ use std::ptr::NonNull;
 /// [`contains`](Self::contains), matching the [`crate::ChannelFlag`] / [`crate::IoFlags`] pattern.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[repr(transparent)]
-pub struct MediaFlag(pub(crate) sys::switch_media_flag_t);
+pub struct MediaFlag(pub(crate) sys::switch_media_flag_enum_t);
 
 impl MediaFlag {
     pub const NONE: Self = Self(sys::switch_media_flag_enum_t_SMF_NONE);
@@ -33,15 +33,17 @@ impl MediaFlag {
 
     /// The raw bitset value, for FFI.
     #[inline]
+    #[allow(clippy::unnecessary_cast)] // MSVC: bindgen splits tagged enums (enum_t=i32, flag_t=u32)
     pub(crate) const fn bits(self) -> sys::switch_media_flag_t {
-        self.0
+        self.0 as sys::switch_media_flag_t
     }
 
     /// Wraps a raw `switch_media_flag_t` (e.g. an `SMF_*` constant or an OR-ed combination).
     #[inline]
     #[allow(dead_code)]
+    #[allow(clippy::unnecessary_cast)] // MSVC: bindgen splits tagged enums (enum_t=i32, flag_t=u32)
     pub(crate) const fn from_raw(v: sys::switch_media_flag_t) -> Self {
-        Self(v)
+        Self(v as sys::switch_media_flag_enum_t)
     }
 
     /// Returns `true` when every bit set in `flag` is also set in `self`. `NONE` (=0) contains only

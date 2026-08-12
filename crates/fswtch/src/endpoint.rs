@@ -165,7 +165,7 @@ impl DtmfSource {
 /// Flags passed to `read_frame` / `write_frame` and the video/text variants
 /// (`switch_io_flag_t`). This is a bitset; combine variants with `|`.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Default)]
-pub struct IoFlags(pub(crate) sys::switch_io_flag_t);
+pub struct IoFlags(pub(crate) sys::switch_io_flag_enum_t);
 
 impl IoFlags {
     pub const NONE: Self = Self(sys::switch_io_flag_enum_t_SWITCH_IO_FLAG_NONE);
@@ -178,7 +178,7 @@ impl IoFlags {
     #[inline]
     #[allow(dead_code)]
     pub(crate) const fn bits(self) -> sys::switch_io_flag_t {
-        self.0
+        self.0 as sys::switch_io_flag_t
     }
 
     /// Returns `true` when `flag` is set in this bitset. `IoFlags::NONE`

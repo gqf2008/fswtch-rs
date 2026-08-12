@@ -89,7 +89,7 @@ impl BitstreamType {
     /// The underlying integer value, for passing back to the FFI.
     #[inline]
     pub const fn as_u32(self) -> u32 {
-        self.0
+        self.0 as u32
     }
 
     /// `true` for any of the H.264 framing modes.

@@ -282,7 +282,7 @@ impl RtpConfig {
     pub fn flag(mut self, flag: u32) -> Self {
         let idx = flag as usize;
         if idx < RTP_FLAG_COUNT {
-            self.flags[idx] = flag;
+            self.flags[idx] = flag as switch_rtp_flag_t;
         }
         self
     }
