@@ -250,11 +250,7 @@ impl Vad {
                 // SAFETY: `raw` is a live, owned VAD. `pcm.as_mut_ptr()`/`len()` describe a valid
                 // mutable buffer for the duration of the call.
                 let state = unsafe {
-                    sys::switch_vad_process(
-                        raw.as_ptr(),
-                        pcm.as_mut_ptr(),
-                        pcm.len() as u32,
-                    )
+                    sys::switch_vad_process(raw.as_ptr(), pcm.as_mut_ptr(), pcm.len() as u32)
                 };
                 VadState::from_raw(state)
             }
