@@ -395,6 +395,9 @@ impl Module {
             self.raw,
             sys::switch_module_interface_name_t::SWITCH_TIMER_INTERFACE,
         )?;
+        // SAFETY: `iface` is a valid interface allocation from `create_interface`; `name` is
+        // static. Only user-owned fields (interface_name + timer callback slots) are set;
+        // FreeSWITCH-owned bookkeeping fields stay zeroed.
         unsafe {
             let r = iface.as_ptr();
             (*r).interface_name = name.as_ptr();
@@ -423,6 +426,9 @@ impl Module {
             self.raw,
             sys::switch_module_interface_name_t::SWITCH_FILE_INTERFACE,
         )?;
+        // SAFETY: `iface` is a valid interface allocation from `create_interface`; `name` is
+        // static. Only user-owned fields (interface_name + file callback slots) are set;
+        // FreeSWITCH-owned bookkeeping fields stay zeroed.
         unsafe {
             let r = iface.as_ptr();
             (*r).interface_name = name.as_ptr();
@@ -449,6 +455,9 @@ impl Module {
             self.raw,
             sys::switch_module_interface_name_t::SWITCH_SPEECH_INTERFACE,
         )?;
+        // SAFETY: `iface` is a valid interface allocation from `create_interface`; `name` is
+        // static. Only user-owned fields (interface_name + speech callback slots) are set;
+        // FreeSWITCH-owned bookkeeping fields stay zeroed.
         unsafe {
             let r = iface.as_ptr();
             (*r).interface_name = name.as_ptr();
@@ -475,6 +484,9 @@ impl Module {
             self.raw,
             sys::switch_module_interface_name_t::SWITCH_ASR_INTERFACE,
         )?;
+        // SAFETY: `iface` is a valid interface allocation from `create_interface`; `name` is
+        // static. Only user-owned fields (interface_name + asr callback slots) are set;
+        // FreeSWITCH-owned bookkeeping fields stay zeroed.
         unsafe {
             let r = iface.as_ptr();
             (*r).interface_name = name.as_ptr();
@@ -499,6 +511,9 @@ impl Module {
             self.raw,
             sys::switch_module_interface_name_t::SWITCH_SAY_INTERFACE,
         )?;
+        // SAFETY: `iface` is a valid interface allocation from `create_interface`; `name` is
+        // static. Only user-owned fields (interface_name + say callback slots) are set;
+        // FreeSWITCH-owned bookkeeping fields stay zeroed.
         unsafe {
             let r = iface.as_ptr();
             (*r).interface_name = name.as_ptr();
@@ -523,6 +538,9 @@ impl Module {
             self.raw,
             sys::switch_module_interface_name_t::SWITCH_DIRECTORY_INTERFACE,
         )?;
+        // SAFETY: `iface` is a valid interface allocation from `create_interface`; `name` is
+        // static. Only user-owned fields (interface_name + directory callback slots) are set;
+        // FreeSWITCH-owned bookkeeping fields stay zeroed.
         unsafe {
             let r = iface.as_ptr();
             (*r).interface_name = name.as_ptr();
@@ -542,6 +560,9 @@ impl Module {
             self.raw,
             sys::switch_module_interface_name_t::SWITCH_CHAT_INTERFACE,
         )?;
+        // SAFETY: `iface` is a valid interface allocation from `create_interface`; `name` is
+        // static. Only user-owned fields (interface_name + chat_send slot) are set;
+        // FreeSWITCH-owned bookkeeping fields stay zeroed.
         unsafe {
             let r = iface.as_ptr();
             (*r).interface_name = name.as_ptr();
@@ -562,6 +583,9 @@ impl Module {
             self.raw,
             sys::switch_module_interface_name_t::SWITCH_MANAGEMENT_INTERFACE,
         )?;
+        // SAFETY: `iface` is a valid interface allocation from `create_interface`;
+        // `relative_oid` is static. Only user-owned fields (relative_oid + management_function)
+        // are set; FreeSWITCH-owned bookkeeping fields stay zeroed.
         unsafe {
             let r = iface.as_ptr();
             (*r).relative_oid = relative_oid.as_ptr();
@@ -587,6 +611,9 @@ impl Module {
             self.raw,
             sys::switch_module_interface_name_t::SWITCH_LIMIT_INTERFACE,
         )?;
+        // SAFETY: `iface` is a valid interface allocation from `create_interface`; `name` is
+        // static. Only user-owned fields (interface_name + limit callback slots) are set;
+        // FreeSWITCH-owned bookkeeping fields stay zeroed.
         unsafe {
             let r = iface.as_ptr();
             (*r).interface_name = name.as_ptr();
@@ -615,6 +642,9 @@ impl Module {
             self.raw,
             sys::switch_module_interface_name_t::SWITCH_JSON_API_INTERFACE,
         )?;
+        // SAFETY: `iface` is a valid interface allocation from `create_interface`;
+        // `name`/`description`/`syntax` are static. Only user-owned fields (interface_name,
+        // desc, function, syntax) are set; FreeSWITCH-owned bookkeeping fields stay zeroed.
         unsafe {
             let r = iface.as_ptr();
             (*r).interface_name = name.as_ptr();
@@ -639,6 +669,9 @@ impl Module {
             self.raw,
             sys::switch_module_interface_name_t::SWITCH_DATABASE_INTERFACE,
         )?;
+        // SAFETY: `iface` is a valid interface allocation from `create_interface`; `name` is
+        // static. Only user-owned fields (interface_name + database callback slots) are set;
+        // FreeSWITCH-owned bookkeeping fields stay zeroed.
         unsafe {
             let r = iface.as_ptr();
             (*r).interface_name = name.as_ptr();

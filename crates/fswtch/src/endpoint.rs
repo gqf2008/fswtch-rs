@@ -803,15 +803,18 @@ fn trampoline_panic_cause() -> Cause {
 
 #[inline]
 fn trampoline_panic_status() -> Status {
+    // A panic in a read/write/kill/state-change trampoline must not unwind into
+    // FreeSWITCH — and must not vanish silently either: log through the same
+    // crate-wide logger the callback macros' `__panic_boundary!` uses.
+    tracing_error_or_log("panic in endpoint I/O trampoline");
     crate::FALSE
 }
 
-// Avoid a hard dependency on `tracing` in fswtch; fall back to FreeSWITCH's own
-// logger via `switch_log_printf` if available, else no-op.
+// Named for symmetry with downstream `tracing` setups, but logs through FreeSWITCH's
+// own logger (`switch_log_printf` via `crate::log_error`, the same path the callback
+// macros' panic boundary uses) — no extra crate dependency, no silent panics.
 fn tracing_error_or_log(msg: &str) {
-    // FreeSWITCH logging is in `logging.rs`; call it if present. Keep this
-    // dependency-free to avoid a circular crate dep.
-    let _ = msg;
+    crate::log_error("fswtch-endpoint", msg);
 }
 
 unsafe extern "C" fn outgoing_trampoline<T: EndpointIoRoutines>(

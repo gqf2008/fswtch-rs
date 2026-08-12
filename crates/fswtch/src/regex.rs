@@ -304,29 +304,41 @@ impl RegexMatch {
     /// Substitutes captured groups into `template` and returns the result.
     ///
     /// `template` follows FreeSWITCH's `switch_perform_substitution` convention: `$1`..`$9` and
-    /// `${1}`..`${256}` reference capture groups. The output is null-terminated by the C helper and
-    /// at most `len - 1` bytes are written.
+    /// `${1}`..`${256}` reference capture groups. The C helper returns void and writes at most
+    /// `len - 1` bytes, so a too-small buffer is **silently truncated** upstream — this wrapper
+    /// treats a completely filled buffer as "possibly truncated" and retries with a doubled
+    /// buffer until the expansion provably fits.
     pub fn substitute(&self, template: &str) -> Result<String> {
         let tmpl = crate::cstring(template)?;
-        // FreeSWITCH callers typically allocate `len(data) + len(field) * 3 + 1`. We do not have
-        // the field length here, so use a generous multiple of the template length with a floor.
-        let cap = tmpl.as_bytes().len().saturating_mul(8).max(256) + 1;
-        let mut out = vec![0u8; cap];
-        // SAFETY: `tmpl` is a valid C string; `out` has `cap` writable bytes and remains valid for
-        // the call. `switch_perform_substitution` writes at most `len - 1` bytes plus a NUL.
-        unsafe {
-            sys::switch_perform_substitution(
-                self.as_ptr(),
-                tmpl.as_ptr(),
-                out.as_mut_ptr().cast(),
-                cap as sys::switch_size_t,
-            );
+        // FreeSWITCH callers typically allocate `len(data) + len(field) * 3 + 1`. The expansion
+        // size is not known here, so start from a generous multiple of the template length with a
+        // floor and grow on demand (see the loop below).
+        let mut cap = tmpl.as_bytes().len().saturating_mul(8).max(256) + 1;
+        loop {
+            let mut out = vec![0u8; cap];
+            // SAFETY: `tmpl` is a valid C string; `out` has `cap` writable bytes and remains valid
+            // for the call. `switch_perform_substitution` writes at most `len - 1` bytes + NUL.
+            unsafe {
+                sys::switch_perform_substitution(
+                    self.as_ptr(),
+                    tmpl.as_ptr(),
+                    out.as_mut_ptr().cast(),
+                    cap as sys::switch_size_t,
+                );
+            }
+            // The result is a null-terminated C string inside `out`.
+            let nul = out.iter().position(|&b| b == 0).unwrap_or(out.len());
+            if nul >= cap - 1 {
+                // Buffer completely full (or no NUL found): the expansion may have been
+                // truncated, or may just barely fit — ambiguous, so grow and re-run. Bounded by
+                // the finite expansion length.
+                cap = cap.saturating_mul(2);
+                continue;
+            }
+            return std::str::from_utf8(&out[..nul])
+                .map(|s| s.to_owned())
+                .map_err(|_| SwitchError(GENERR));
         }
-        // The result is a null-terminated C string inside `out`.
-        let nul = out.iter().position(|&b| b == 0).unwrap_or(out.len());
-        std::str::from_utf8(&out[..nul])
-            .map(|s| s.to_owned())
-            .map_err(|_| SwitchError(GENERR))
     }
 }
 

@@ -163,30 +163,55 @@ impl Buffer {
         unsafe { sys::switch_buffer_toss(self.raw.as_ptr(), n as sys::switch_size_t) };
     }
 
-    /// Writes `len` zero bytes into the buffer (via `switch_buffer_zwrite`). Returns an error when
-    /// the buffer cannot accept the request.
+    /// Writes `len` zero bytes into the buffer. Returns an error when the buffer cannot accept
+    /// the request.
     ///
-    /// `switch_buffer_zwrite`'s `data` parameter is SAL-annotated `_In_bytecount_(datalen)`, so it
-    /// requires a valid pointer even though the bytes are zero — a null pointer with a non-zero
-    /// length violates the contract. This method writes from a small stack-allocated zero buffer
-    /// in chunks to stay within the documented ABI.
+    /// The bytes are appended from a small stack-allocated zero buffer in chunks. Because
+    /// `switch_buffer_write` reports the buffer's post-write in-use count (not the number of
+    /// bytes written — see [`Buffer::write`]) and yields `0` when nothing could be written, the
+    /// per-chunk progress is derived from the buffer's in-use delta. For a buffer with a
+    /// `max_len` ceiling the whole request is pre-checked against [`freespace`](Self::freespace),
+    /// so a request that cannot fit fails without writing a partial prefix.
+    ///
+    /// This deliberately avoids `switch_buffer_zwrite`: besides sharing the in-use-count return
+    /// convention (which the previous implementation misread as a bytes-written count, underflowing
+    /// `remaining`), upstream `zwrite` **zeroes the entire buffer** when a write does not fit and
+    /// then retries once — a failure mode that would silently destroy previously buffered data.
     pub fn zero_fill(&self, len: usize) -> Result<()> {
         if len == 0 {
             return Ok(());
+        }
+        // Bounded buffers: fail fast (and atomically) when the request can never fit. Here
+        // `len()` is the max_len CEILING (0 = unbounded) — `is_empty()` reports the in-use
+        // count, a different axis, so clippy's `len_zero` suggestion would change the meaning.
+        #[allow(clippy::len_zero)]
+        if self.len() != 0 && len > self.freespace() {
+            return Err(SwitchError(GENERR));
         }
         const CHUNK: usize = 256;
         let zeros = [0u8; CHUNK];
         let mut remaining = len;
         while remaining > 0 {
-            let n = remaining.min(CHUNK) as sys::switch_size_t;
+            let n = remaining.min(CHUNK);
+            let before = self.inuse();
             // SAFETY: `self.raw` is a live owned buffer; `zeros` is a valid readable buffer of `n`
             // bytes (n <= CHUNK).
-            let written =
-                unsafe { sys::switch_buffer_zwrite(self.raw.as_ptr(), zeros.as_ptr().cast(), n) };
+            let after = unsafe {
+                sys::switch_buffer_write(
+                    self.raw.as_ptr(),
+                    zeros.as_ptr().cast(),
+                    n as sys::switch_size_t,
+                )
+            };
+            if after == 0 {
+                return Err(SwitchError(GENERR));
+            }
+            // `after` is the post-write in-use count; the delta is what this call appended.
+            let written = (after as usize).saturating_sub(before);
             if written == 0 {
                 return Err(SwitchError(GENERR));
             }
-            remaining -= written as usize;
+            remaining -= written.min(remaining);
         }
         Ok(())
     }

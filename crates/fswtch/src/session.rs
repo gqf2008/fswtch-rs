@@ -1,7 +1,7 @@
 use std::ffi::c_char;
 use std::ptr::NonNull;
 
-use crate::{Result, cstring, status_to_result, strdup_to_string, sys};
+use crate::{Result, cstring, status_to_result, sys};
 
 #[derive(Copy, Clone)]
 pub struct Session {
@@ -194,7 +194,6 @@ impl Session {
                 std::mem::size_of::<sys::switch_codec_t>(),
             )
         };
-        // SAFETY: `codec` is a valid, zeroed, pool-owned `switch_codec_t`;
         // SAFETY: `codec` is a valid, zeroed, pool-owned `switch_codec_t`;
         // `implementation` is a valid C string; `pool` is this session's pool.
         //
@@ -411,11 +410,13 @@ impl Session {
             Ok(s) => s,
             Err(_) => return None,
         };
-        // SAFETY: live session; valid C string; returns null or a malloc'd C string.
+        // SAFETY: live session; valid C string. The result is null or a C string allocated from
+        // the SESSION's memory pool (upstream `switch_core_session_url_encode` duplicates into
+        // `session->pool`) — it must NOT be released with libc `free`.
         let ptr = unsafe { sys::switch_core_session_url_encode(self.as_ptr(), url.as_ptr()) };
-        // SAFETY: `ptr` is null or a malloc'd C string; `strdup_to_string` copies it out and frees
-        // the original.
-        unsafe { strdup_to_string(ptr) }
+        // Pool memory: copy out WITHOUT freeing (`strdup_to_string` would hand pool storage to
+        // libc `free`, corrupting the allocator).
+        crate::command::borrowed_cstr_to_string(ptr.cast_const())
     }
 
     /// Read-locks `session`. Pair with `switch_core_session_rwunlock` (or prefer

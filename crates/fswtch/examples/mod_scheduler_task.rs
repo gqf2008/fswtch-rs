@@ -38,6 +38,24 @@ impl fswtch::TaskHandler for CounterHandler {
 fswtch::module_exports! {
     module = mod_scheduler_task,
     load = switch_module_load,
+    shutdown = Some(switch_module_shutdown),
+    runtime = None,
+}
+
+fswtch::module_shutdown! {
+    fn switch_module_shutdown() {
+        // Cancel every pending counter task: a recurring task left scheduled at unload would
+        // fire its callback into the dlclose'd cdylib (SEGV). The boxed handler state of a
+        // cancelled task is leaked (documented in fswtch's scheduler wrapper) — a small
+        // one-time leak instead of a use-after-free. `fswtch::stop()` is deliberately NOT
+        // called: the scheduler thread is a FreeSWITCH-core engine other modules may share.
+        let cancelled = fswtch::cancel_group("fswtch_scheduler").unwrap_or(0);
+        fswtch::log_info(
+            "mod_scheduler_task",
+            format_args!("cancelled {cancelled} scheduled task(s)"),
+        );
+        fswtch::SUCCESS
+    }
 }
 
 fswtch::api_callback! {

@@ -40,9 +40,12 @@ impl Stream {
         // them as an error rather than silently truncating.
         let write_str = stream.write_function.ok_or(SwitchError(GENERR))?;
         let cstr = std::ffi::CString::new(bytes).map_err(|_| SwitchError(GENERR))?;
-        // SAFETY: FreeSWITCH's string writer accepts the stream handle and a valid NUL-terminated
-        // string for the duration of the call.
-        let status = unsafe { write_str(raw, cstr.as_ptr()) };
+        // SAFETY: FreeSWITCH's string writer accepts the stream handle, a valid NUL-terminated
+        // printf-style format string, and the matching variadic arguments for the duration of the
+        // call. The payload is passed as a `%s` ARGUMENT — never as the format itself — so `%`
+        // characters in `bytes` cannot trigger format-string UB (upstream does the same, e.g.
+        // `stream.write_function(&stream, "%s", body)` in switch_test.h).
+        let status = unsafe { write_str(raw, c"%s".as_ptr(), cstr.as_ptr()) };
         status_to_result(status)
     }
 

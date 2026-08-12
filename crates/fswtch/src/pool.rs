@@ -130,8 +130,13 @@ impl Pool {
     }
 
     /// Clears (destroys and re-creates) the pool, releasing its allocations.
-    pub fn clear(&self) {
-        // SAFETY: `self.as_ptr()` is a live APR pool.
+    ///
+    /// Takes `&mut self` on purpose: every `&CStr` from [`strdup`](Self::strdup) borrows `&self`,
+    /// so the borrow checker rejects a `clear()` while any pool allocation is still alive — with
+    /// `&self` those live borrows would dangle the moment the pool storage is released.
+    pub fn clear(&mut self) {
+        // SAFETY: `self.as_ptr()` is a live APR pool. The `&mut self` receiver guarantees no
+        // pool-backed borrow (`strdup`) is alive, per the doc above.
         unsafe { sys::switch_pool_clear(self.as_ptr()) };
     }
 

@@ -194,11 +194,10 @@ impl Vad {
                 let resampler = if rate == EARSHOT_RATE {
                     None
                 } else {
-                    Some(crate::Resample::new(
+                    Some(crate::Resample::with_default_quality(
                         rate,
                         EARSHOT_RATE,
                         1,
-                        crate::DEFAULT_QUALITY,
                     )?)
                 };
                 VadBackend::Earshot {
@@ -274,7 +273,7 @@ impl Vad {
                 } else {
                     // SAFETY-ish: `resampler` is `Some` iff `sample_rate != 16000` (see `with_engine`).
                     let res = resampler
-                        .as_ref()
+                        .as_mut()
                         .expect("earshot resampler allocated when rate != 16000");
                     let out16 = res.process(mono);
                     inner.process_16k(out16)
@@ -623,11 +622,17 @@ impl EarshotInner {
     }
 
     fn set_voice_ms(&mut self, voice_ms: u32) {
-        self.voice_samples = voice_ms * EARSHOT_RATE / 1000;
+        // u64 math: `voice_ms * EARSHOT_RATE` overflows u32 for voice_ms > 268_435 (~4.5 min —
+        // reachable via `Vad::set_param`, which forwards any non-negative i32). Clamp instead of
+        // wrapping: a wrapped near-zero value would make the onset hysteresis fire instantly.
+        self.voice_samples =
+            ((voice_ms as u64 * EARSHOT_RATE as u64) / 1000).min(u32::MAX as u64) as u32;
     }
 
     fn set_silence_ms(&mut self, silence_ms: u32) {
-        self.silence_samples = silence_ms * EARSHOT_RATE / 1000;
+        // Same overflow guard as `set_voice_ms`.
+        self.silence_samples =
+            ((silence_ms as u64 * EARSHOT_RATE as u64) / 1000).min(u32::MAX as u64) as u32;
     }
 }
 

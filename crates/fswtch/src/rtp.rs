@@ -35,17 +35,19 @@ const RTP_FLAG_COUNT: usize = 50;
 ///
 /// Created via [`RtpConfig::build`]; destroyed on drop by `switch_rtp_destroy`. The session owns its
 /// own socket, jitter buffer, and (when configured) timer; drop closes the socket and reclaims all
-/// associated storage from the [`Pool`] the session was created against.
+/// associated storage from the [`Pool`] the session was created against — the `'a` lifetime borrows
+/// that pool, so the borrow checker enforces the session is dropped before it.
 ///
 /// Deep features (SRTP / DTLS / ICE / RTCP-XR) are not wrapped here — use [`Rtp::as_ptr`] to reach
 /// the underlying `switch_rtp_t *` for those code paths.
-pub struct Rtp {
+pub struct Rtp<'a> {
     raw: NonNull<switch_rtp_t>,
     // Not thread-safe; `write_frame`/`read_frame` mutate C state through `&self`.
-    _marker: PhantomData<*const ()>,
+    // `&'a Pool` also keeps `Rtp` !Send/!Sync (Pool is neither) while recording the pool borrow.
+    _marker: PhantomData<&'a Pool>,
 }
 
-impl Rtp {
+impl<'a> Rtp<'a> {
     /// Wraps a pre-existing `switch_rtp_t *` created outside this wrapper.
     ///
     /// Generic over the pointee so callers can pass a pointee-erased `*mut c_void` without naming a
@@ -55,7 +57,8 @@ impl Rtp {
     ///
     /// `raw` must point to a live `switch_rtp_t` obtained from `switch_rtp_new` (or equivalent) and
     /// must not already be owned by another [`Rtp`] or have been destroyed. Ownership transfers to
-    /// the returned [`Rtp`]; dropping it will call `switch_rtp_destroy`.
+    /// the returned [`Rtp`]; dropping it will call `switch_rtp_destroy`. The caller chooses `'a` and
+    /// must ensure it does not outlive the pool the session was created against.
     pub unsafe fn from_raw<T>(raw: *mut T) -> Option<Self> {
         // SAFETY: pointer validity is the caller's contract (see `# Safety`); null → None.
         NonNull::new(raw as *mut sys::switch_rtp_t).map(|raw| Self {
@@ -176,7 +179,7 @@ impl Rtp {
     }
 }
 
-impl Drop for Rtp {
+impl Drop for Rtp<'_> {
     fn drop(&mut self) {
         // `switch_rtp_destroy` takes `switch_rtp_t **` and nulls the caller's pointer on success.
         let mut ptr: *mut switch_rtp_t = self.raw.as_ptr();
@@ -307,11 +310,10 @@ impl RtpConfig {
 
     /// Builds an owned [`Rtp`] against the supplied [`Pool`].
     ///
-    /// The session is allocated against `pool` and is reclaimed when either the [`Rtp`] is dropped
-    /// or the `Pool` is dropped (whichever comes first — keep the [`Pool`] alive for at least the
-    /// lifetime of the [`Rtp`]). Returns `Err` if `switch_rtp_new` returns null or FreeSWITCH writes
-    /// an error message.
-    pub fn build(&self, pool: &Pool) -> Result<Rtp> {
+    /// The session is allocated against `pool`; the returned [`Rtp`] borrows the pool for `'a`, so
+    /// the borrow checker enforces the session is dropped before the pool it aliases. Returns `Err`
+    /// if `switch_rtp_new` returns null or FreeSWITCH writes an error message.
+    pub fn build<'a>(&self, pool: &'a Pool) -> Result<Rtp<'a>> {
         let rx_host = cstring(self.rx_host.as_deref().unwrap_or("127.0.0.1"))?;
         let tx_host = cstring(self.tx_host.as_deref().unwrap_or("127.0.0.1"))?;
         // `timer_name` is `char *` (mutable) in the FFI; for an unset timer pass null. For a set
@@ -604,7 +606,7 @@ mod packet_tests {
 // Wrap `switch_rtp_*` control helpers on an existing [`Rtp`] engine. Take `&Rtp` (the engine is
 // `!Copy`); all `unsafe` stays inside.
 
-impl Rtp {
+impl Rtp<'_> {
     pub fn flush(&self) {
         // SAFETY: `self.as_ptr()` is a live RTP engine.
         unsafe { sys::switch_rtp_flush(self.as_ptr()) };

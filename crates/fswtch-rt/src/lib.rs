@@ -51,17 +51,19 @@ static RUNTIME: Mutex<Option<Runtime>> = Mutex::new(None);
 /// no driver thread or `block_on` required); later calls only bump the
 /// reference count. Returns the tokio build error on first-use failure.
 pub fn start() -> io::Result<()> {
-    {
-        let mut guard = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.is_none() {
-            let rt = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .thread_name("fswtch-rt")
-                .build()?;
-            tracing::info!("fswtch_rt: shared tokio runtime started (multi-thread)");
-            *guard = Some(rt);
-        }
+    let mut guard = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.is_none() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_name("fswtch-rt")
+            .build()?;
+        tracing::info!("fswtch_rt: shared tokio runtime started (multi-thread)");
+        *guard = Some(rt);
     }
+    // The refcount bump must happen UNDER the runtime lock: it is what serializes start()
+    // against the refcount-check + take() in stop(). A fetch_add after dropping the guard could
+    // interleave with another module's stop() teardown and leave USERS > 0 with RUNTIME = None —
+    // that module's spawn()/block_on() would then fail "not started" forever.
     USERS.fetch_add(1, Ordering::SeqCst);
     Ok(())
 }
@@ -70,6 +72,9 @@ pub fn start() -> io::Result<()> {
 /// `shutdown_timeout` only when the **last** user stops; otherwise it is a
 /// no-op that keeps the runtime alive for the remaining modules.
 pub fn stop() {
+    // Decrement and decide under the same lock start() mutates, so a concurrent start() cannot
+    // slip between the refcount check and the take() (see start()).
+    let mut guard = RUNTIME.lock().unwrap_or_else(|p| p.into_inner());
     let prev = USERS
         .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
             Some(n.saturating_sub(1))
@@ -80,8 +85,11 @@ pub fn stop() {
             tracing::warn!("fswtch_rt: stop() called but the runtime has no users");
         }
         1 => {
-            // This was the last user: tear the runtime down.
-            let taken = RUNTIME.lock().unwrap_or_else(|p| p.into_inner()).take();
+            // This was the last user: tear the runtime down. The lock is dropped BEFORE
+            // shutdown_timeout blocks (up to SHUTDOWN_TIMEOUT) so concurrent spawn()/block_on()
+            // callers fail fast on the empty slot instead of piling up behind the shutdown.
+            let taken = guard.take();
+            drop(guard);
             match taken {
                 Some(rt) => {
                     rt.shutdown_timeout(SHUTDOWN_TIMEOUT);

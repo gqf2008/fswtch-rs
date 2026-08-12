@@ -191,12 +191,20 @@ class ESLSession:
         subclass: str,
         headers: dict[str, str],
         body: bytes | str = b"",
-    ) -> dict[str, str]:
+    ) -> None:
         """Fire a CUSTOM event. `body` (if given) is sent verbatim as the event body.
 
         For fswtch PCM, pass the **base64-encoded PCM string** as `body` (the fswtch
         side decodes it). A `Content-Length` header is set to the body byte length so
         FreeSWITCH frames it unambiguously.
+
+        Fire-and-forget: this deliberately does NOT read the command/reply. It is
+        called from the pipeline thread while the handler thread is blocked in
+        [`recv_event`](#brain.esl.ESLSession.recv_event) — a second `recv()` reader
+        on the same socket would split the TCP byte stream between the two threads
+        and desynchronize framing. The unread reply (a ``command/reply`` header block
+        with no ``Event-Subclass``) is later absorbed by the event loop's
+        ``recv_event`` and ignored like any other non-event block.
         """
         if isinstance(body, str):
             body = body.encode()
@@ -206,7 +214,6 @@ class ESLSession:
         if body:
             lines.append(f"Content-Length: {len(body)}".encode())
         self._send(b"\n".join(lines) + b"\n\n" + body)
-        return _read_headers(self.sock, self._buf)  # command-reply
 
     def send_pcm(
         self,
@@ -215,10 +222,10 @@ class ESLSession:
         pcm_i16: bytes,
         sample_rate: int = 8000,
         channels: int = 1,
-    ) -> dict[str, str]:
+    ) -> None:
         """Convenience: base64-encode raw S16LE PCM and fire a CUSTOM event."""
         body = base64.b64encode(pcm_i16)
-        return self.send_event(
+        self.send_event(
             subclass,
             {
                 "Target-UUID": target_uuid,

@@ -2,8 +2,20 @@ use std::ffi::{CStr, CString, c_char, c_void};
 
 use crate::{GENERR, Result, SwitchError};
 
+/// Wraps one FFI call in its `unsafe` block — the `// SAFETY:` justification lives at the call
+/// site (documenting the FreeSWITCH ABI preconditions there), so the macro body stays minimal.
+/// Defined once here and shared by the modules that make raw `switch_*` calls.
+macro_rules! call_ffi {
+    ($call:expr) => {{
+        // SAFETY: The caller documents the FreeSWITCH ABI preconditions at each call site.
+        unsafe { $call }
+    }};
+}
+pub(crate) use call_ffi;
+
 unsafe extern "C" {
     fn free(ptr: *mut c_void);
+    fn malloc(size: usize) -> *mut c_void;
 }
 
 /// Borrows a nullable FreeSWITCH C string as a Rust `&str` for the pointer's validity window.
@@ -43,6 +55,37 @@ pub unsafe fn free_cstr(ptr: *mut c_char) {
         // SAFETY: Guarded against null above; caller guarantees the pointer is malloc'd.
         unsafe { free(ptr.cast()) };
     }
+}
+
+/// Copies `text` into a freshly libc-`malloc`'d, NUL-terminated C string and returns the raw
+/// pointer.
+///
+/// This is the allocation counterpart of [`free_cstr`]: the returned buffer lives on the C
+/// runtime's heap and must be released with libc `free` (or handed to an API that does so — e.g.
+/// FreeSWITCH's `switch_event_add_header_string_nodup`, which adopts the value and later frees it
+/// with libc `free`). Do NOT substitute a leaked Rust `CString`: the Rust global allocator is not
+/// necessarily the CRT allocator (mimalloc, or `HeapAlloc` vs the CRT heap on MSVC), so freeing
+/// such a buffer with libc `free` is a cross-allocator free.
+///
+/// Returns `None` when `text` contains an interior NUL byte or the allocation fails.
+pub fn malloc_cstr(text: &str) -> Option<*mut c_char> {
+    let bytes = text.as_bytes();
+    if bytes.contains(&0) {
+        return None;
+    }
+    // SAFETY: `malloc` is safe to call with any size; the result is null-checked before use.
+    let buf = unsafe { malloc(bytes.len() + 1) }.cast::<c_char>();
+    if buf.is_null() {
+        return None;
+    }
+    // SAFETY: `buf` is a live allocation of `bytes.len() + 1` bytes; `bytes` is a valid readable
+    // source of `bytes.len()` bytes; the two regions do not overlap. The trailing NUL is written
+    // explicitly.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast::<u8>(), bytes.len());
+        *buf.add(bytes.len()) = 0;
+    }
+    Some(buf)
 }
 
 /// Takes a malloc'd C string (as returned by a FreeSWITCH `*_strdup`-family function), copies it

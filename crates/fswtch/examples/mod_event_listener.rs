@@ -45,6 +45,29 @@ fswtch::event_callback! {
 fswtch::module_exports! {
     module = mod_event_listener,
     load = switch_module_load,
+    shutdown = Some(switch_module_shutdown),
+    runtime = None,
+}
+
+fswtch::module_shutdown! {
+    fn switch_module_shutdown() {
+        // The binder guard was leaked at load, so revoke the subscription by callback pointer:
+        // without this the next CHANNEL_CREATE after unload would call into the dlclose'd
+        // cdylib (SEGV).
+        if BOUND.swap(false, Ordering::Relaxed) {
+            match fswtch::EventBinder::unbind_callback(on_channel_create) {
+                Ok(()) => fswtch::log_info(
+                    "mod_event_listener",
+                    "CHANNEL_CREATE subscription unbound",
+                ),
+                Err(error) => {
+                    fswtch::log_error("mod_event_listener", "unbind_callback failed");
+                    return error.status();
+                }
+            }
+        }
+        fswtch::SUCCESS
+    }
 }
 
 fswtch::api_callback! {

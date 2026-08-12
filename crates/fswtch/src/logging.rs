@@ -1,13 +1,7 @@
 use std::{ffi::CString, fmt};
 
+use crate::command::call_ffi;
 use crate::sys;
-
-macro_rules! call_ffi {
-    ($call:expr) => {{
-        // SAFETY: The caller documents the FreeSWITCH ABI preconditions at each call site.
-        unsafe { $call }
-    }};
-}
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum LogLevel {

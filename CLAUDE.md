@@ -171,8 +171,9 @@ process). On panic, it logs via `fswtch::log_error` and returns
 
 Consequences:
 
-- Downstream modules **must** build with `panic = "unwind"` (the mod_* crates set
-  this explicitly). Do not switch a deployable module to `panic = "abort".
+- Downstream modules **must** build with `panic = "unwind"` (the cargo default — no
+  crate in this workspace overrides it, and none may). Do not switch a deployable
+  module to `panic = "abort"`.
 - `Status` is `#[repr(transparent)]` over `switch_status_t`, so
   `extern "C" fn() -> Status` is ABI-identical to the `-> switch_status_t`
   FreeSWITCH expects — no `.raw()` conversion at the boundary.

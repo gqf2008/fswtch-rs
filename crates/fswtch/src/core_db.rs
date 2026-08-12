@@ -69,7 +69,17 @@ impl CoreDb {
         // SAFETY: `filename` is a valid C string for the duration of the call; `handle` is an
         // out-param that FreeSWITCH populates with the new connection (or NULL on failure).
         let code = unsafe { sys::switch_core_db_open(filename.as_ptr(), &mut handle) };
-        db_result(code)?;
+        if code != DB_OK {
+            // switch_core_db.h: "Whether or not an error occurs when it is opened, resources
+            // associated with the switch_core_db_t* handle should be released by passing it to
+            // switch_core_db_close()" — a failed open may still return a non-NULL handle
+            // (sqlite3_open_v2 semantics), so close it instead of leaking it.
+            if !handle.is_null() {
+                // SAFETY: `handle` is a live, not-yet-closed handle from the failed open above.
+                unsafe { sys::switch_core_db_close(handle) };
+            }
+            return Err(SwitchError(GENERR));
+        }
         let raw = NonNull::new(handle).ok_or(SwitchError(GENERR))?;
         Ok(Self {
             raw,
@@ -84,7 +94,14 @@ impl CoreDb {
         let mut handle = std::ptr::null_mut();
         // SAFETY: same contract as `switch_core_db_open`, plus URI parsing enabled by the V2 entry.
         let code = unsafe { sys::switch_core_db_open_v2(filename.as_ptr(), &mut handle) };
-        db_result(code)?;
+        if code != DB_OK {
+            // Same close-on-error contract as `open` (see above).
+            if !handle.is_null() {
+                // SAFETY: `handle` is a live, not-yet-closed handle from the failed open above.
+                unsafe { sys::switch_core_db_close(handle) };
+            }
+            return Err(SwitchError(GENERR));
+        }
         let raw = NonNull::new(handle).ok_or(SwitchError(GENERR))?;
         Ok(Self {
             raw,

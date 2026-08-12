@@ -61,7 +61,7 @@ pub use channel::*;
 pub use codec::*;
 pub use command::{
     StaticCStr, borrowed_cstr_to_str, borrowed_cstr_to_string, command_text, cstring, free_cstr,
-    strdup_to_string,
+    malloc_cstr, strdup_to_string,
 };
 pub use console::{
     CompletionFunc, CompletionMatches, complete, execute, execute_api, expand_alias,
@@ -200,8 +200,8 @@ macro_rules! api_callback {
         // The whole body is wrapped in `catch_unwind` so a panic cannot unwind across the
         // `unsafe extern "C"` boundary into FreeSWITCH (UB / aborts the whole FS process). On
         // panic we log via `fswtch::log_error` and return `Status::GENERR`. This relies on the
-        // downstream crate being built with `panic = "unwind"` (the default; the mod_* crates
-        // set it explicitly).
+        // downstream crate being built with `panic = "unwind"` (the cargo default — no mod_*
+        // crate overrides it; a `panic = "abort"` override would break this isolation).
         unsafe extern "C" fn $name(
             cmd_raw: *const ::std::ffi::c_char,
             session_raw: *mut ::std::ffi::c_void,

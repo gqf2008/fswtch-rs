@@ -79,6 +79,13 @@ def handle_call(session: ESLSession, pipeline: Pipeline) -> None:
     and ``read_frame`` (drain TTS → caller). No media bug, no playback, no
     park CNG issue."""
     a_uuid = ""
+    b_uuid = ""  # B-leg Call-UUID (learned from the first uplink event).
+    # Per-turn cancellation, held in a one-element box so _on_uplink can swap in a
+    # FRESH event per turn. Never `clear()` a shared event: a clear() landing after
+    # a barge-in set it (but before the old pipeline thread observed it) would
+    # revoke that thread's cancellation, letting stale TTS resume and two threads
+    # interleave sendall() on one socket.
+    turn_cancel: list[threading.Event] = [threading.Event()]
     try:
         ch = session.read_channel_data()
         a_uuid = ch.get("Unique-ID", "")
@@ -94,10 +101,10 @@ def handle_call(session: ESLSession, pipeline: Pipeline) -> None:
             log.error("bridge failed on %s: %s", a_uuid, reply.get("Reply-Text"))
             return
 
-        # Event loop — per-call, no global state.
-        cancel = threading.Event()
-        b_uuid = ""  # B-leg Call-UUID (learned from the first VAD event).
-
+        # Event loop — per-call, no global state. `event plain ALL` subscribes
+        # this socket to events SYSTEM-WIDE, so every VAD/uplink event must be
+        # matched against this call's B-leg Call-UUID (command/reply blocks from
+        # fire-and-forget send_pcm have no Event-Subclass and fall through).
         while True:
             try:
                 headers, body = session.recv_event()
@@ -105,27 +112,37 @@ def handle_call(session: ESLSession, pipeline: Pipeline) -> None:
                 break  # socket closed/reset = call ended (normal hangup)
 
             sub = headers.get("Event-Subclass")
+            if sub != VAD and sub != UPLINK:
+                continue
+            uuid = headers.get("Call-UUID", "")
+            if sub == UPLINK and uuid and not b_uuid:
+                b_uuid = uuid  # the first uplink segment identifies our B-leg
+            if not b_uuid or uuid != b_uuid:
+                # Not attributable to this call: either no uplink has identified our
+                # B-leg yet (a VAD event before the first turn has no pipeline thread
+                # to cancel — safe to drop), or it belongs to another call entirely
+                # (`event plain ALL` delivers events SYSTEM-WIDE — without this filter
+                # a concurrent call's start-talking would cancel this call's TTS).
+                # Residual hazard, kept from the original design: another call's
+                # *uplink* arriving before our first one would still be mislearned as
+                # our B-leg. Correlating via the bridge transaction would fix that.
+                continue
             if sub == VAD:
-                _on_vad(headers, cancel)
-            elif sub == UPLINK:
-                uuid = headers.get("Call-UUID", "")
-                if not b_uuid:
-                    b_uuid = uuid  # first uplink/vad event tells us the B-leg
-                if b_uuid and uuid != b_uuid:
-                    continue  # multi-call: not this handler's call
-                _on_uplink(headers, body, session, pipeline, cancel)
+                _on_vad(headers, turn_cancel[0])
+            else:
+                _on_uplink(headers, body, session, pipeline, turn_cancel)
     except ESLError:
         pass  # socket closed mid-stream
     except Exception:
         log.exception("handler crashed")
     finally:
-        try:
-            cancel.set()  # stop any in-flight pipeline thread (call hung up mid-stream)
-        except UnboundLocalError:
-            pass  # try bailed before cancel was defined (bridge failed / early error)
+        turn_cancel[0].set()  # stop any in-flight pipeline thread (call hung up mid-stream)
         session.close()
-        if a_uuid:
-            pipeline.end_call(a_uuid)
+        if a_uuid or b_uuid:
+            # Pipeline history is keyed by the B-leg Call-UUID (the `call_id`
+            # process_stream was invoked with). Fall back to the A-leg Unique-ID
+            # only when no B-leg event ever arrived (bridge never came up).
+            pipeline.end_call(b_uuid or a_uuid)
         log.info("call ended: A-leg %s", a_uuid or "?")
 
 
@@ -152,7 +169,7 @@ def _on_uplink(
     body: bytes,
     session: ESLSession,
     pipeline: Pipeline,
-    cancel: threading.Event,
+    turn_cancel: list[threading.Event],
 ) -> None:
     uuid = headers.get("Call-UUID", "")
     if not uuid:
@@ -192,8 +209,14 @@ def _on_uplink(
     except Exception:
         pass
     # Run the pipeline + send TTS in a background thread so the event loop
-    # keeps draining (barge-in can cancel before the reply is sent).
-    cancel.clear()
+    # keeps draining (barge-in can cancel before the reply is sent). Each turn
+    # swaps a FRESH cancel event into the box — never reuse/clear the previous
+    # turn's event: a clear() landing after a barge-in set it (but before the
+    # old pipeline thread observed it) would revoke that thread's cancellation,
+    # and the stale thread would resume sendall()ing TTS frames interleaved
+    # with this turn's thread on the same socket (sendall is not atomic).
+    cancel = threading.Event()
+    turn_cancel[0] = cancel
     thread = threading.Thread(
         target=_run_pipeline,
         args=(session, uuid, pcm, rate, channels, pipeline, cancel),
