@@ -3,15 +3,8 @@ use std::{
     ptr::NonNull,
 };
 
-use crate::command::borrowed_cstr_to_string;
+use crate::command::{borrowed_cstr_to_string, call_ffi, malloc_cstr};
 use crate::{Result, cstring, status_to_result, sys};
-
-macro_rules! call_ffi {
-    ($call:expr) => {{
-        // SAFETY: The caller documents the FreeSWITCH ABI preconditions at each call site.
-        unsafe { $call }
-    }};
-}
 
 // ── EventType ────────────────────────────────────────────────────────────
 
@@ -415,20 +408,26 @@ impl Event {
     /// Adds a header without copying the value into the event's pool.
     ///
     /// Unlike [`add_header`](Self::add_header), the C macro `switch_event_add_header_string_nodup`
-    /// **adopts** the value buffer (it does not copy it). This wrapper leaks the CString's allocation
-    /// so FreeSWITCH takes ownership without a double-free when the CString would otherwise drop.
-    /// Prefer [`add_header`](Self::add_header) for normal use (it copies, so no leak).
+    /// **adopts** the value buffer (it does not copy it) and later releases it with libc `free`.
+    /// The value is therefore allocated with libc `malloc` ([`malloc_cstr`]) so the allocator
+    /// pair matches — a leaked Rust `CString` would come from Rust's global allocator (mimalloc,
+    /// or a different heap than the CRT on MSVC), making FreeSWITCH's `free` a cross-allocator
+    /// free. Prefer [`add_header`](Self::add_header) for normal use (it copies, so ownership
+    /// never leaves Rust).
+    ///
+    /// [`malloc_cstr`]: crate::malloc_cstr
     pub fn add_header_nodup(&mut self, name: impl AsRef<str>, value: &str) -> Result<()> {
         let Some(raw) = self.raw else {
             return Ok(());
         };
         let name = cstring(name)?;
-        let value = cstring(value)?;
-        // Leak the value's allocation so FreeSWITCH adopts it (nodup = no copy). The name is
-        // copied internally by FreeSWITCH, so it does not need to be leaked.
-        let value_ptr = Box::leak(value.into_boxed_c_str()).as_ptr();
-        // SAFETY: `raw` is a live event; `name` and `value_ptr` are valid C strings. FreeSWITCH
-        // adopts `value_ptr` (does not free it from the caller's side).
+        // libc-`malloc`'d: FreeSWITCH adopts this buffer on success and frees it with libc `free`
+        // when the event is destroyed (see the doc above). The name is copied internally by
+        // FreeSWITCH, so it does not need a matching allocation.
+        let value_ptr = malloc_cstr(value).ok_or(crate::SwitchError(crate::GENERR))?;
+        // SAFETY: `raw` is a live event; `name` and `value_ptr` are valid C strings. On success
+        // FreeSWITCH owns `value_ptr`; on failure ownership stays with this call and it is freed
+        // below.
         let status = unsafe {
             sys::switch_event_add_header_string_nodup(
                 raw.as_ptr(),
@@ -438,17 +437,9 @@ impl Event {
             )
         };
         if status != crate::SUCCESS.raw() {
-            // FreeSWITCH adopts the value only on success; on failure the leaked allocation is
-            // unclaimed, so reclaim it instead of leaking it.
-            // SAFETY: `value_ptr` is exactly the allocation leaked from `value.into_boxed_c_str()`
-            // above and has not been adopted (the call failed).
-            unsafe {
-                // `CStr` is unsized, so recover the fat pointer via the reference cast.
-                let cstr = std::ffi::CStr::from_ptr(value_ptr);
-                drop(Box::<std::ffi::CStr>::from_raw(
-                    cstr as *const std::ffi::CStr as *mut std::ffi::CStr,
-                ))
-            };
+            // Not adopted: release the libc allocation ourselves.
+            // SAFETY: `value_ptr` came from `malloc_cstr` above and was not adopted.
+            unsafe { crate::free_cstr(value_ptr) };
             return Err(crate::SwitchError(crate::Status::from_raw(status)));
         }
         Ok(())
@@ -737,6 +728,9 @@ impl Event {
     ///
     /// FreeSWITCH walks `data` with a mutable cursor, so the safe wrapper copies `data` into a
     /// fresh nul-terminated buffer that may be safely mutated for the duration of the call.
+    /// Parsed header values are always duplicated into the event by upstream; only the returned
+    /// tail differs with `dup` (an owned `strdup` when true, an alias into the scratch buffer when
+    /// false) — both are copied into the returned `String` before the scratch buffer is dropped.
     pub fn create_brackets(
         data: &str,
         open: char,
@@ -763,8 +757,16 @@ impl Event {
             )
         };
         status_to_result(status)?;
-        // SAFETY: On success `new_data` is a malloc'd null-terminated string owned by this call.
-        let remaining = unsafe { crate::strdup_to_string(new_data) }.unwrap_or_default();
+        // `*new_data` ownership depends on `dup` (upstream `switch_event_create_brackets`):
+        // with dup=true it is a fresh `strdup` of the tail (owned — copy out and free); with
+        // dup=false it is an INTERIOR pointer into `bytes` (borrowed — copy out, never free;
+        // freeing it would pass a `Vec`-interior address to libc `free`).
+        let remaining = if dup {
+            // SAFETY: dup=true → `new_data` is null or a malloc'd C string owned by this call.
+            unsafe { crate::strdup_to_string(new_data) }.unwrap_or_default()
+        } else {
+            crate::borrowed_cstr_to_string(new_data.cast_const()).unwrap_or_default()
+        };
         Ok((
             Event {
                 raw: NonNull::new(event),
@@ -1126,11 +1128,21 @@ impl EventBinder {
     /// Removes every subscription registered with the given `callback`.
     ///
     /// Wraps `switch_event_unbind_callback`, which unbinds by callback function pointer rather than
-    /// by node handle. This is the counterpart to [`EventBinder::bind_permanent`] for callers that did not receive
-    /// a node.
-    pub(crate) fn unbind_callback(callback: sys::switch_event_callback_t) -> Result<()> {
-        // SAFETY: `callback` is the function pointer originally passed to `switch_event_bind`.
-        let status = unsafe { sys::switch_event_unbind_callback(callback) };
+    /// by node handle. This is the counterpart to [`EventBinder::bind_permanent`] for callers that
+    /// did not receive a node — and the only way to revoke a subscription whose [`EventBinder`]
+    /// guard was intentionally leaked (e.g. `mem::forget` in a module that stays loaded); modules
+    /// doing that MUST unbind from `module_shutdown!`, or the next event after unload calls into
+    /// the dlclose'd cdylib.
+    ///
+    /// `callback` is the C trampoline originally registered (typically generated with the
+    /// `event_callback!` macro), pointee-erased like [`EventBinder::bind_permanent`]'s parameter.
+    #[allow(clippy::missing_transmute_annotations)]
+    pub fn unbind_callback(callback: unsafe extern "C" fn(*mut std::ffi::c_void)) -> Result<()> {
+        // SAFETY: `callback`'s signature is ABI-identical to `switch_event_callback_t` (pointer
+        // param differs only in pointee type), so the transmute is a sound bitcast; it must be
+        // the function pointer originally passed to `switch_event_bind*`.
+        let status =
+            unsafe { sys::switch_event_unbind_callback(std::mem::transmute(Some(callback))) };
         status_to_result(status)
     }
 }

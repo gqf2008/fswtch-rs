@@ -38,6 +38,9 @@ struct ApmState {
     hpf: Option<HighPassFilter>,
     rate: i32,
     channels: usize,
+    /// Latched on the first creation failure so an unusable rate/config doesn't retry the four
+    /// allocations + log on every frame (50 Hz).
+    failed: bool,
     frames_processed: u64,
 }
 
@@ -60,14 +63,18 @@ impl ApmState {
             hpf: None,
             rate: 0,
             channels: 0,
+            failed: false,
             frames_processed: 0,
         }
     }
 
     /// Lazily creates the four modules at the first frame's rate/channels. Returns `false` (→
-    /// passthrough) for unsupported rates (32 kHz needs the QMF shim) or a mid-call rate change.
+    /// passthrough) for unsupported rates or a mid-call rate change. The rate gate is bounded by
+    /// AEC3 — the strictest member (`EchoCanceller3::new` rejects 8 kHz): admitting 8 kHz (G.711)
+    /// would fail the whole tuple and retry the four allocations + log on EVERY frame. A creation
+    /// failure is latched (`failed`) for the same reason.
     fn ensure(&mut self, rate: i32, channels: usize) -> bool {
-        if !matches!(rate, 8000 | 16000 | 48000) || channels == 0 {
+        if self.failed || !matches!(rate, 16000 | 48000) || channels == 0 {
             return false;
         }
         if self.aec.is_some() {
@@ -83,6 +90,7 @@ impl ApmState {
             (Ok(a), Ok(n), Ok(g), Ok(h)) => (a, n, g, h),
             _ => {
                 fswtch::log_error("mod_apm", "module creation failed");
+                self.failed = true;
                 return false;
             }
         };

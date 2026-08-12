@@ -227,7 +227,15 @@ pub fn xml_new(name: impl AsRef<str>) -> Option<XmlNode<'static>> {
 /// Frees an XML node allocated by [`xml_new`], [`XmlNode::cut`], or [`XmlNode::dup`]. Nodes that
 /// remain attached to a tree owned by [`XmlConfig`] are freed automatically on its drop — do not
 /// call this on those.
-pub fn xml_free(node: &XmlNode<'_>) {
-    // SAFETY: `node.raw` was obtained from a `switch_xml_*` allocator and is freed exactly once.
+///
+/// # Safety
+///
+/// `node` must (a) have been obtained from [`xml_new`], [`XmlNode::cut`], or [`XmlNode::dup`]
+/// (i.e. be a standalone node, NOT one still attached to a live tree) and (b) not have been
+/// freed already. `XmlNode` is `Copy`, so the type system cannot enforce either: a second
+/// `xml_free(&node)` on the same handle, or freeing a node its [`XmlConfig`] tree still owns
+/// (the tree's drop will free it again), is a double-free.
+pub unsafe fn xml_free(node: &XmlNode<'_>) {
+    // SAFETY: Forwarded from `xml_free`'s caller contract above.
     unsafe { sys::switch_xml_free(node.raw.as_ptr()) };
 }

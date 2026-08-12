@@ -32,6 +32,8 @@ struct Aec3BugState {
     aec: Option<EchoCanceller3>,
     rate: i32,
     channels: usize,
+    /// Latched on the first creation failure so an unusable rate/config doesn't retry+log per frame.
+    failed: bool,
     frames_processed: u64,
 }
 
@@ -50,15 +52,18 @@ impl Aec3BugState {
             aec: None,
             rate: 0,
             channels: 0,
+            failed: false,
             frames_processed: 0,
         }
     }
 
     /// Lazily creates the canceller at the first frame's rate/channels. Returns `false` (→ caller
-    /// passthrough) for unsupported rates (32 kHz needs the QMF shim, not yet wired) or if the
-    /// rate/channels change mid-call (AEC3 is created once). AEC3 supports 8/16/48 kHz.
+    /// passthrough) for unsupported rates or if the rate/channels change mid-call (AEC3 is created
+    /// once). AEC3 itself accepts only 16/48 kHz (`EchoCanceller3::new` rejects 8 kHz), so 8 kHz
+    /// (G.711) is excluded here — admitting it would fail creation and retry+log on EVERY frame.
+    /// A creation failure is latched (`failed`) for the same reason.
     fn ensure(&mut self, rate: i32, channels: usize) -> bool {
-        if !matches!(rate, 8000 | 16000 | 48000) || channels == 0 {
+        if self.failed || !matches!(rate, 16000 | 48000) || channels == 0 {
             return false;
         }
         if self.aec.is_some() {
@@ -76,6 +81,7 @@ impl Aec3BugState {
                     "mod_aec3",
                     format!("EchoCanceller3::new({rate}, {channels}) failed: {e}"),
                 );
+                self.failed = true;
                 false
             }
         }

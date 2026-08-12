@@ -14,33 +14,36 @@ use crate::{Result, cstring, status_to_result, sys};
 ///
 /// Owns the backing `switch_codec_t` storage, which FreeSWITCH fills in during
 /// `switch_core_codec_init_with_bitrate` and tears down via `switch_core_codec_destroy` when this
-/// wrapper is dropped. The codec borrows the memory pool it was initialized against and must not
-/// outlive it.
-pub struct Codec {
+/// wrapper is dropped. The `'a` lifetime borrows the [`Pool`](crate::pool::Pool) the codec was
+/// initialized against: the codec aliases pool storage, so the borrow checker enforces that the
+/// `Codec` is dropped before the pool.
+pub struct Codec<'a> {
     raw: NonNull<sys::switch_codec_t>,
     /// The sample rate passed to `init_with_bitrate`, reused as the decoded/encoded rate argument
     /// for `encode` / `decode` so callers don't have to supply it on every call.
     rate: u32,
     // `switch_codec_t` is not thread-safe; `encode`/`decode` mutate C state through `&self`.
-    _marker: PhantomData<*const ()>,
+    // `&'a Pool` also keeps `Codec` !Send/!Sync (Pool is neither) while recording the borrow.
+    _marker: PhantomData<&'a crate::pool::Pool>,
 }
 
-impl Codec {
+impl<'a> Codec<'a> {
     /// Initializes a codec handle against `pool`.
     ///
     /// `implementation` is the codec module name (e.g. `"PCMU"`, `"L16"`). `rate` is the desired
     /// sample rate in Hz (0 for any), `ms` the packetization interval in milliseconds (0 for any),
-    /// and `channels` the channel count (0 for any). `fmtp`, `modname`, `bitrate`, `flags`, and
-    /// `codec_settings` are left null/zero; reach for the raw FFI via [`Codec::as_ptr`] if you need
-    /// them.
+    /// and `channels` the channel count (0 for any). `fmtp`, `modname`, `bitrate`, and
+    /// `codec_settings` are left null/zero and `flags` is `ENCODE | DECODE` (the only combination
+    /// under which [`encode`](Self::encode) / [`decode`](Self::decode) can work); reach for the
+    /// raw FFI via [`Codec::as_ptr`] if you need something else.
     ///
-    /// The returned codec borrows `pool` and must not outlive it.
+    /// The returned codec borrows `pool` for `'a` and cannot outlive it.
     pub fn new(
         implementation: impl AsRef<str>,
         rate: u32,
         ms: u32,
         channels: u32,
-        pool: &crate::pool::Pool,
+        pool: &'a crate::pool::Pool,
     ) -> Result<Self> {
         let implementation = cstring(implementation)?;
 
@@ -53,8 +56,17 @@ impl Codec {
 
         // SAFETY: `raw` is a freshly zeroed codec struct; `implementation` is a valid C string;
         // `pool.as_ptr()` is a live memory pool owned by the caller. Null fmtp/modname/settings and
-        // zero bitrate/flags are permitted by the FreeSWITCH contract (the `switch_core_codec_init`
-        // macro forwards exactly these defaults).
+        // zero bitrate are permitted by the FreeSWITCH contract.
+        //
+        // flags MUST include ENCODE | DECODE (NOT the `switch_core_codec_init` macro's default of
+        // 0): with flags=0 the codec module never runs its encoder/decoder init, and every
+        // `encode`/`decode` then fails with "Codec encoder/decoder is not initialized"
+        // (switch_core_codec.c) — the public `Codec::encode`/`Codec::decode` below would be dead
+        // API. This matches `Session::alloc_codec_on_pool` and mod_loopback's tech_init.
+        #[allow(clippy::unnecessary_cast)] // MSVC: codec_flag enum_t=i32, flags param=u32
+        let codec_flags = (sys::switch_codec_flag_enum_t_SWITCH_CODEC_FLAG_ENCODE
+            | sys::switch_codec_flag_enum_t_SWITCH_CODEC_FLAG_DECODE)
+            as u32;
         let status = unsafe {
             sys::switch_core_codec_init_with_bitrate(
                 Box::as_mut(&mut raw),
@@ -65,7 +77,7 @@ impl Codec {
                 ms as std::os::raw::c_int,
                 channels as std::os::raw::c_int,
                 0,
-                0,
+                codec_flags,
                 std::ptr::null(),
                 pool.as_ptr(),
             )
@@ -151,7 +163,7 @@ impl Codec {
     }
 }
 
-impl Drop for Codec {
+impl Drop for Codec<'_> {
     fn drop(&mut self) {
         // SAFETY: `self.raw` is a live, initialized codec owned by this wrapper. `destroy` releases
         // the codec's module-level resources; the box allocation is freed immediately after.

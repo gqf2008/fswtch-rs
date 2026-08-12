@@ -8,17 +8,11 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use crate::command::call_ffi;
 use crate::{
-    Result, Session, StaticCStr, SwitchError, borrowed_cstr_to_str, cstring, log_error,
+    Result, Session, StaticCStr, SwitchError, borrowed_cstr_to_string, cstring, log_error,
     status_to_result, sys,
 };
-
-macro_rules! call_ffi {
-    ($call:expr) => {{
-        // SAFETY: The caller documents the FreeSWITCH ABI preconditions at each call site.
-        unsafe { $call }
-    }};
-}
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum MediaBugAction {
@@ -185,16 +179,22 @@ impl MediaBug {
         call_ffi!(sys::switch_core_media_bug_get_user_data(self.raw.as_ptr()))
     }
 
-    /// A debug text dump of the bug's state, borrowed from static storage.
+    /// A debug text dump of the bug's state, copied out as an owned `String`.
     /// Returns `None` once the bug has been closed.
-    pub fn text(self) -> Option<&'static str> {
+    ///
+    /// Upstream `switch_core_media_bug_get_text` returns `bug->text_framedata` — heap memory
+    /// owned by the bug and freed when the bug is destroyed (and, for `SMBF_READ_TEXT_STREAM`
+    /// bugs, appended to by the media thread). It is therefore copied out here: returning a
+    /// borrowed `&str` would dangle as soon as the bug closes, and the owned copy bounds any
+    /// concurrent-append tearing to this single snapshot.
+    pub fn text(self) -> Option<String> {
         if !self.alive.load(Ordering::Relaxed) {
             return None;
         }
-        // SAFETY: `self.raw` is a live bug; returns null or a static debug string.
+        // SAFETY: `self.raw` is a live bug; the returned pointer is null or a C string owned by
+        // the bug — borrowed, copied out immediately, never freed by us.
         let ptr = call_ffi!(sys::switch_core_media_bug_get_text(self.raw.as_ptr()));
-        // SAFETY: null or a static C string.
-        unsafe { borrowed_cstr_to_str(ptr) }
+        borrowed_cstr_to_string(ptr)
     }
 
     /// The video ping frame pointer (escape hatch; borrows bug storage).
@@ -944,13 +944,12 @@ impl Session {
         }))
     }
 
-    /// Removes `bug` from this session — detaches it, but does NOT destroy it:
-    /// `switch_core_media_bug_remove` only unlinks the bug from the session; the handler state
-    /// and `switch_media_bug_t` are freed by [`MediaBug::close`] (the terminal destructor).
-    /// Callers must therefore still call `bug.close(true)` after removing — clearing `alive`
-    /// here would make that `close` a no-op and leak the state for the process lifetime.
-    /// The `MediaBug` handle (and all clones) must not be used for anything except `close`
-    /// afterwards.
+    /// Removes `bug` from this session and destroys it. Upstream `switch_core_media_bug_remove`
+    /// runs `switch_core_media_bug_close(&bug, TRUE)` internally: the handler's CLOSE callback
+    /// fires **synchronously** (freeing the handler state and — via the CLOSE trampoline —
+    /// flipping this handle's `alive` flag) and the `switch_media_bug_t` is freed. The
+    /// `MediaBug` handle (and all clones) is therefore dead on return: its methods short
+    /// circuit on the cleared flag, and a later [`MediaBug::close`] is a harmless no-op.
     pub fn remove_media_bug(self, bug: &mut MediaBug) -> Result<()> {
         let mut ptr = bug.raw.as_ptr();
         // SAFETY: live session; `bug.raw` is a live bug; `&mut ptr` is a valid `*mut *mut`.

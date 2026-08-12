@@ -308,34 +308,42 @@ impl<'a> IvrMenuConfig<'a> {
 /// An owned IVR menu (`switch_ivr_menu_t`).
 ///
 /// Created from a [`Pool`] via [`IvrMenu::new`] (which calls `switch_ivr_menu_init`). The menu may
-/// be a sub-menu of another `IvrMenu` (pass the parent to [`IvrMenu::new_sub`]); the parent must
-/// outlive the child. Only the **top-level** menu owns the menu stack:
+/// be a sub-menu of another `IvrMenu` (pass the parent to [`IvrMenu::new_sub`]); the `'a` lifetime
+/// borrows the pool (and, for sub-menus, the parent), so the borrow checker enforces that the
+/// parent and pool outlive the child. Only the **top-level** menu owns the menu stack:
 /// `switch_ivr_menu_stack_free` frees the whole stack and is a no-op for
 /// non-top-level menus (see switch_ivr.h), so a sub-menu's `Drop` must not
 /// free — otherwise the parent (and the rest of the stack) would dangle and
 /// the parent's own `Drop` would double-free.
-pub struct IvrMenu {
+pub struct IvrMenu<'a> {
     raw: NonNull<sys::switch_ivr_menu_t>,
     /// Whether this menu is the top of its stack and therefore owns the
     /// stack's memory (only top-level menus call `switch_ivr_menu_stack_free`).
     owns_stack: bool,
+    /// Borrows the pool (and, for sub-menus, the parent menu) for the menu's lifetime.
+    _lt: std::marker::PhantomData<&'a ()>,
 }
 
-impl IvrMenu {
+impl<'a> IvrMenu<'a> {
     /// Creates a new top-level IVR menu from `config`, allocating against `pool`.
-    pub fn new(pool: &Pool, config: &IvrMenuConfig<'_>) -> Result<Self> {
+    pub fn new(pool: &'a Pool, config: &IvrMenuConfig<'_>) -> Result<Self> {
         Self::build(std::ptr::null_mut(), pool, config, true)
     }
 
-    /// Creates a sub-menu of `parent`, inheriting its pool-backed storage. `parent` must outlive
-    /// the returned menu, and only the parent (the top-level menu) frees the stack on drop.
-    pub fn new_sub(parent: &IvrMenu, pool: &Pool, config: &IvrMenuConfig<'_>) -> Result<Self> {
+    /// Creates a sub-menu of `parent`, inheriting its pool-backed storage. The returned menu
+    /// borrows `parent` (and `pool`) for `'a`, so the parent — whose `Drop` frees the whole
+    /// stack — cannot be dropped while the sub-menu is alive.
+    pub fn new_sub(
+        parent: &'a IvrMenu<'a>,
+        pool: &'a Pool,
+        config: &IvrMenuConfig<'_>,
+    ) -> Result<Self> {
         Self::build(parent.raw.as_ptr(), pool, config, false)
     }
 
     fn build(
         main: *mut sys::switch_ivr_menu_t,
-        pool: &Pool,
+        pool: &'a Pool,
         config: &IvrMenuConfig<'_>,
         owns_stack: bool,
     ) -> Result<Self> {
@@ -379,7 +387,11 @@ impl IvrMenu {
         status_to_result(status)?;
         // SAFETY: `switch_ivr_menu_init` returned SUCCESS, so `new_menu` is non-null.
         let raw = NonNull::new(new_menu).ok_or(crate::SwitchError(crate::GENERR))?;
-        Ok(Self { raw, owns_stack })
+        Ok(Self {
+            raw,
+            owns_stack,
+            _lt: std::marker::PhantomData,
+        })
     }
 
     /// The underlying `switch_ivr_menu_t *`. Valid for as long as this `IvrMenu` is alive.
@@ -458,7 +470,7 @@ impl IvrMenu {
     }
 }
 
-impl Drop for IvrMenu {
+impl Drop for IvrMenu<'_> {
     fn drop(&mut self) {
         if !self.owns_stack {
             // Sub-menus are stack members owned by their top-level parent —
@@ -478,9 +490,12 @@ impl Drop for IvrMenu {
 /// An owned digit-collection state machine (`switch_ivr_dmachine_t`).
 ///
 /// Created from a [`Pool`] via [`DigitMachine::new`] (which calls `switch_ivr_dmachine_create`).
-/// On drop the machine is destroyed with `switch_ivr_dmachine_destroy`.
-pub struct DigitMachine {
+/// On drop the machine is destroyed with `switch_ivr_dmachine_destroy`. The `'a` lifetime borrows
+/// the pool, so the machine cannot outlive the pool storage it aliases.
+pub struct DigitMachine<'a> {
     raw: NonNull<sys::switch_ivr_dmachine_t>,
+    /// Borrows the creation pool (machine state lives in pool storage).
+    _lt: std::marker::PhantomData<&'a Pool>,
 }
 
 /// A live view of a digit-machine match, borrowed from the machine. Drop this before mutating the
@@ -512,13 +527,13 @@ impl<'a> DmachineMatch<'a> {
     }
 }
 
-impl DigitMachine {
+impl<'a> DigitMachine<'a> {
     /// Creates a new digit machine named `name`, allocating against `pool`, with the given
     /// `digit_timeout` and `input_timeout` (ms). The match/non-match callbacks may be `None`.
     /// `user_data` is opaque to FreeSWITCH and must remain valid for the machine's lifetime.
     pub(crate) fn new(
         name: impl AsRef<str>,
-        pool: &Pool,
+        pool: &'a Pool,
         digit_timeout: u32,
         input_timeout: u32,
         match_callback: sys::switch_ivr_dmachine_callback_t,
@@ -545,7 +560,10 @@ impl DigitMachine {
         status_to_result(status)?;
         // SAFETY: `switch_ivr_dmachine_create` returned SUCCESS, so `dm` is non-null.
         let raw = NonNull::new(dm).ok_or(crate::SwitchError(crate::GENERR))?;
-        Ok(Self { raw })
+        Ok(Self {
+            raw,
+            _lt: std::marker::PhantomData,
+        })
     }
 
     /// The underlying `switch_ivr_dmachine_t *`. Valid for as long as this `DigitMachine` is alive.
@@ -586,7 +604,7 @@ impl DigitMachine {
 
     /// Feeds `digits` into the machine. On a terminal match the match is returned via the borrow;
     /// pass `None` to ignore the produced match (it remains queryable via [`Self::get_match`]).
-    pub fn feed<'a>(&'a self, digits: impl AsRef<str>) -> Result<Option<DmachineMatch<'a>>> {
+    pub fn feed(&self, digits: impl AsRef<str>) -> Result<Option<DmachineMatch<'_>>> {
         let digits = cstring(digits)?;
         let mut m: *mut sys::switch_ivr_dmachine_match_t = std::ptr::null_mut();
         // SAFETY: `self.raw` is a live machine; `digits` is a valid C string for the call; `m` is a
@@ -605,7 +623,7 @@ impl DigitMachine {
 
     /// Pings the machine for a pending match without feeding new digits. The returned match, if
     /// any, borrows machine storage.
-    pub fn ping<'a>(&'a self) -> Result<Option<DmachineMatch<'a>>> {
+    pub fn ping(&self) -> Result<Option<DmachineMatch<'_>>> {
         let mut m: *mut sys::switch_ivr_dmachine_match_t = std::ptr::null_mut();
         // SAFETY: `self.raw` is a live machine; `m` is a valid out-pointer.
         let status = unsafe { sys::switch_ivr_dmachine_ping(self.raw.as_ptr(), &mut m) };
@@ -620,7 +638,7 @@ impl DigitMachine {
     }
 
     /// Returns the most recent match, borrowed from machine storage, or `None` when there is none.
-    pub fn get_match<'a>(&'a self) -> Option<DmachineMatch<'a>> {
+    pub fn get_match(&self) -> Option<DmachineMatch<'_>> {
         // SAFETY: `self.raw` is a live machine; the returned pointer is null or points at
         // machine-owned storage that outlives `&self`.
         let m = unsafe { sys::switch_ivr_dmachine_get_match(self.raw.as_ptr()) };
@@ -724,7 +742,7 @@ impl DigitMachine {
     }
 }
 
-impl Drop for DigitMachine {
+impl Drop for DigitMachine<'_> {
     fn drop(&mut self) {
         // SAFETY: `self.raw` was created by `switch_ivr_dmachine_create` and has not been destroyed
         // yet; `switch_ivr_dmachine_destroy` nulls the out-pointer and is safe to call once.

@@ -127,14 +127,15 @@ impl Resample {
 
     /// Resamples `src` and returns a borrowed slice of the resampled output.
     ///
-    /// The returned slice borrows the resampler's internal `to` buffer and is valid only while the
-    /// borrow on `self` holds and until the next call to `process`. Each call overwrites the
-    /// previous output.
+    /// The returned slice borrows the resampler's internal `to` buffer; each call overwrites the
+    /// previous output. The `&mut self` receiver makes that exclusive-access contract
+    /// compiler-enforced: while the returned slice is alive, no second `process` call (or any
+    /// other `&mut`/`&` use of this resampler) can interleave and invalidate it.
     ///
     /// `src` is taken by exclusive reference because the underlying `switch_resample_process` C
     /// signature declares `int16_t *src` (non-const) — FreeSWITCH does not document whether it
     /// mutates the source, so an exclusive borrow is the sound choice.
-    pub fn process(&self, src: &mut [i16]) -> &[i16] {
+    pub fn process(&mut self, src: &mut [i16]) -> &[i16] {
         let srclen = u32::try_from(src.len()).unwrap_or(u32::MAX);
         // SAFETY: `self.raw` is a live resampler; `src` is a valid readable buffer of `srclen`
         // samples. The call writes into the resampler's internal `to` buffer and returns the count

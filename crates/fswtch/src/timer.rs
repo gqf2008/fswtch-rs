@@ -18,25 +18,27 @@ use crate::{Result, cstring, status_to_result, sys};
 /// storage, which FreeSWITCH fills in during `switch_core_timer_init`). The timer is
 /// destroyed when this value is dropped.
 ///
-/// The borrow on the [`Pool`] used to create it is implicit — the timer's `memory_pool`
-/// field aliases the pool, so the `Timer` must not outlive the pool that owns it.
-pub struct Timer {
+/// The `'a` lifetime borrows the [`Pool`] passed to [`Timer::new`]: the timer's `memory_pool`
+/// field aliases the pool (its mutex/cond live in pool storage), so the borrow checker — not a
+/// doc comment — now enforces that the `Timer` is dropped before the pool.
+pub struct Timer<'a> {
     raw: Box<sys::switch_timer_t>,
     // `switch_timer_t` is not thread-safe; `tick`/`step` mutate C state through `&mut self`.
-    _marker: PhantomData<*const ()>,
+    // `&'a Pool` also keeps `Timer` !Send/!Sync (Pool is neither) while recording the borrow.
+    _marker: PhantomData<&'a Pool>,
 }
 
-impl Timer {
+impl<'a> Timer<'a> {
     /// Creates and initialises a new timer.
     ///
     /// `name` selects the timer implementation registered with FreeSWITCH (e.g. `"soft"`).
     /// `interval` is the timer interval in milliseconds; `samples` is the number of samples
     /// per interval (typically `sample_rate * interval / 1000`). `pool` supplies the
-    /// backing memory pool — the timer aliases it and must not outlive it.
+    /// backing memory pool — the timer aliases it and is borrowed from it for `'a`.
     ///
     /// The underlying `switch_timer_t` is zeroed before `switch_core_timer_init` runs, as the
     /// FreeSWITCH contract requires the storage to be initialised prior to init.
-    pub fn new(name: impl AsRef<str>, interval: u32, samples: u32, pool: &Pool) -> Result<Self> {
+    pub fn new(name: impl AsRef<str>, interval: u32, samples: u32, pool: &'a Pool) -> Result<Self> {
         let name = cstring(name)?;
 
         // SAFETY: `MaybeUninit<switch_timer_t>` has no Drop glue, so `new_zeroed_slice` /
@@ -115,7 +117,7 @@ impl Timer {
     }
 }
 
-impl Drop for Timer {
+impl Drop for Timer<'_> {
     fn drop(&mut self) {
         // SAFETY: `self.raw` is an initialised timer that has not yet been destroyed. A null
         // timer interface would indicate the timer was never successfully initialised; the
