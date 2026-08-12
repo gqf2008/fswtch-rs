@@ -19,7 +19,7 @@ Frame-by-frame endpoint detection over 16 kHz mono PCM. Each call to
 
 These are **facts, not decisions.** Whether a `SpeechStarted` is a barge-in depends on whether the
 consumer is currently playing TTS, dialogue state, etc. — that judgment belongs to the caller
-(e.g. `ai-agent-seat`), not here.
+(e.g. an AI-seat endpoint module, downstream in `vox-seat`), not here.
 
 ```text
 user starts talking

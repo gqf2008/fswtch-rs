@@ -1,12 +1,12 @@
 # fswtch-rs
 
 A complete Rust toolchain for writing FreeSWITCH modules — raw ABI bindings,
-high-level safe wrappers, and deployable endpoint modules built on top.
+high-level safe wrappers, and compile-checked module examples.
 
 > Originally forked from [`RustedBytes/fswtch`](https://github.com/RustedBytes/fswtch);
-> the safe-wrapper surface, audio-processing bindings, and both deployable
-> modules maintained here have been substantially rewritten. See `CLAUDE.md`
-> for the layering contract.
+> the safe-wrapper surface and audio-processing bindings have been substantially
+> rewritten. Deployable endpoint modules built on this toolchain live downstream
+> (e.g. the `vox-seat` repo). See `CLAUDE.md` for the layering contract.
 
 ## Why
 
@@ -28,11 +28,10 @@ unwind across the FFI boundary into FreeSWITCH, and `fswtch::sys` is kept
 | [`fswtch-apm`](crates/fswtch-apm) | Safe wrappers over vendored WebRTC audio-processing C++ (AEC3 / HPF / NS / AGC2). |
 | [`fswtch-apm-sys`](crates/fswtch-apm-sys) | Raw bindings to the vendored WebRTC audio-processing C++. |
 
-**Deployable modules** — cdylib endpoint interfaces built on `fswtch`:
-
-| Crate | Role |
-| --- | --- |
-| `ai-agent-seat` (root package, [`src/`](src)) | In-process AI agent endpoint — audio-native LLM + Volcano/Doubao TTS, kameo actors, mimalloc. `cargo build` with no `-p` builds this. |
+**Deployable modules** — cdylib endpoint interfaces built on `fswtch` live
+**downstream** (e.g. the `vox-seat` repo), not in this workspace. The
+compile-checked examples under `crates/fswtch/examples/` are the in-repo
+reference for how a module is put together.
 
 ## Architecture
 
@@ -43,7 +42,7 @@ fswtch-sys  ──bindgen──▶  FreeSWITCH switch_* ABI
 fswtch  ───────────────▶  safe wrappers (Status, Session, Channel, Event, …)
    ▲
    │  safe helpers + macros
-modules  ──────────────▶  examples/* + ai-agent-seat
+modules  ──────────────▶  examples/*  (+ downstream endpoint modules)
 ```
 
 Invariants enforced by construction:
@@ -101,13 +100,11 @@ cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-Deployable modules link FreeSWITCH's `switch_*` symbols, so a final
-`cargo build` only succeeds when a real FreeSWITCH link library is present
-(`FREESWITCH_LIB_DIR` or pkg-config). `cargo check` (no link) always works:
-
-```sh
-cargo build -p ai-agent-seat --release    # → libai_agent_seat.so
-```
+The library crates build and their tests link without FreeSWITCH. The cdylib
+**examples** link FreeSWITCH's `switch_*` symbols, so fully building them
+(`cargo build -p fswtch --examples`) only succeeds when a real FreeSWITCH link
+library is present (`FREESWITCH_LIB_DIR` or pkg-config). `cargo check` (no
+link) always works under the default headers-only `bundled` build.
 
 Bindings from a local FreeSWITCH install:
 
@@ -127,12 +124,12 @@ MSRV: **Rust 1.87**.
 
 ## Deployable module naming
 
-Installed `.so` modules use their **bare name with no `mod_` prefix**
-(`ai_agent_seat.so`, **not** `mod_ai_agent_seat.so`). FreeSWITCH derives the
-`dlsym` symbol as `<basename>_module_interface` and does not strip `mod_`, so
-the cdylib `[lib]` name, the installed `.so` basename, and the
-`module_exports! { module = … }` ident must all agree — mismatched names fail
-to load with "no symbol found".
+FreeSWITCH derives a module's `dlsym` symbol as `<basename>_module_interface`
+from the installed filename and does **not** strip a `mod_` prefix, so the
+cdylib `[lib]` name, the installed `.so` basename, and the
+`module_exports! { module = … }` ident must all agree (the in-repo examples use
+the `mod_*` form, e.g. `mod_hello.so` → `mod_hello_module_interface`) —
+mismatched names fail to load with "no symbol found".
 
 ## Examples
 

@@ -5,7 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Rust workspace providing safe bindings and helper APIs for writing FreeSWITCH
 modules. Originally forked from `RustedBytes/fswtch` (now `gqf2008/fswtch-rs`),
 this codebase has since been fully rewritten; the maintained surface is the
-extra crates and deployable modules on top of the upstream three.
+extra crates on top of the upstream three.
 
 `AGENTS.md` (repo root) and `README.md` cover scope, per-subsystem API coverage,
 and coding guidelines in depth — read them. This file captures the build/test
@@ -14,29 +14,31 @@ several files.
 
 ## Workspace layout
 
-Two distinct kinds of crates — do not confuse them:
+This is a **virtual workspace** — there is no root package. All crates live
+under `crates/`:
 
-- **Workspace root package** (`ai-agent-seat`, `src/` at the repo root) —
-  in-process AI agent endpoint cdylib (audio-native LLM + Volcano/Doubao TTS,
-  kameo actors, mimalloc global allocator). `cargo build` with no `-p` builds
-  `libai_agent_seat.so`. Not published to crates.io.
-- **Library/helper crates** under `crates/`:
-  - `fswtch` — safe-ish wrapper API + compile-checked examples (MSRV **1.87**).
-  - `fswtch-sys` — raw FreeSWITCH ABI via bindgen (`links = "freeswitch"`).
-  - `fswtch-src` — packaged FreeSWITCH headers; the `bundled` build reads these.
-  - `fswtch-apm` / `fswtch-apm-sys` — safe + raw wrappers over the vendored
-    WebRTC audio-processing C++ (AEC3 / HPF / NS / AGC2).
-- `brain/` is a **Python** outbound-ESL "brain" (external ASR/LLM/TTS
-  orchestration for the VAD example) — not Rust, not part of the cargo workspace.
+- `fswtch` — safe-ish wrapper API + compile-checked examples (MSRV **1.87**).
+- `fswtch-sys` — raw FreeSWITCH ABI via bindgen (`links = "freeswitch"`).
+- `fswtch-src` — packaged FreeSWITCH headers; the `bundled` build reads these.
+- `fswtch-apm` / `fswtch-apm-sys` — safe + raw wrappers over the vendored
+  WebRTC audio-processing C++ (AEC3 / HPF / NS / AGC2).
+- `fswtch-vad` — standalone FireRedVAD-Stream-VAD inference (candle, CPU); no
+  FreeSWITCH symbols.
+- `fswtch-rt` — process-shared tokio runtime `dylib` shared by deployable modules.
+
+Deployable endpoint modules built on `fswtch` live **downstream** (e.g. the
+`vox-seat` repo), not in this workspace. `brain/` is a **Python** outbound-ESL
+"brain" (external ASR/LLM/TTS orchestration for the VAD example) — not Rust,
+not part of the cargo workspace.
 
 ## Critical: deployable module naming
 
-Deployable `.so` modules install under their **bare name with no `mod_` prefix**
-(e.g. `ai_agent_seat.so`, **not** `mod_ai_agent_seat.so`). FreeSWITCH derives
-the `dlsym` lookup symbol as `<basename>_module_interface` from the installed
-filename and does **not** strip a `mod_` prefix. Therefore the cdylib `[lib]`
-`name`, the installed `.so` basename, and the `module_exports! { module = … }`
-ident must all agree. Get this wrong and the module fails to load with
+FreeSWITCH derives a module's `dlsym` lookup symbol as
+`<basename>_module_interface` from the installed filename and does **not**
+strip a `mod_` prefix. Therefore the cdylib `[lib]` `name`, the installed `.so`
+basename, and the `module_exports! { module = … }` ident must all agree (the
+in-repo examples use the `mod_*` form, e.g. `mod_hello.so` →
+`mod_hello_module_interface`). Get this wrong and the module fails to load with
 "no symbol found".
 
 ## Build, check, test
@@ -52,12 +54,14 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets
 ```
 
-`cargo build` with **no** `-p` builds the workspace root package (`ai-agent-seat`),
-producing `libai_agent_seat.so` (`.dylib` on macOS). The deployable module is a
-cdylib that links FreeSWITCH's `switch_*` symbols, so a final `cargo build` only
-succeeds when a real FreeSWITCH link library is present (`FREESWITCH_LIB_DIR` or
-pkg-config) — see the `live_fs` caveat below. `cargo check` (no link) always
-works under the default headers-only `bundled` build.
+This is a virtual workspace, so bare `cargo build` / `cargo test` / `cargo check`
+(with no `-p`) operate on **all** member crates. The library crates build and
+their tests link cleanly. The cdylib **examples** under `crates/*/examples/`,
+however, link FreeSWITCH's `switch_*` symbols, so fully building them only
+succeeds when a real FreeSWITCH link library is present (`FREESWITCH_LIB_DIR`
+or pkg-config) — see the `live_fs` caveat below. `cargo check` (no link) always
+works under the default headers-only `bundled` build, including `--examples`
+and `--all-targets`.
 
 Run a single test: `cargo test -p fswtch <name>` (e.g.
 `cargo test -p fswtch resample::tests`). Tests live inline in each
@@ -76,6 +80,9 @@ FREESWITCH_LIB_DIR=/usr/lib/freeswitch cargo test -p fswtch --features live_fs
 # or via pkg-config automatically
 ```
 
+`cargo test --workspace` builds the cdylib examples too, so on a host without a
+linkable FreeSWITCH (e.g. Windows `bundled`) it fails at example **link** time —
+that is expected, not a regression; gate on `cargo check`/`clippy`/`fmt` there.
 `live_fs` tests are marked with `#[cfg_attr(... live_fs ...)]` gating in
 `buffer.rs`, `core_db.rs`, `pool.rs`, `plc.rs`, `resample.rs`, `scheduler.rs`,
 `regex.rs`, `rtp.rs`, `status.rs`, `utils.rs`, etc. If `cargo test --workspace`
@@ -141,15 +148,15 @@ Consequences:
 
 ## Architecture: endpoint I/O model (deployable modules)
 
-`ai-agent-seat` is an **endpoint interface** driven by an `IoRoutines` table
+An endpoint interface built on `fswtch` is driven by an `IoRoutines` table
 built via `fswtch::EndpointIoBuilder::build::<T>()`. The `write_frame` /
 `read_frame` / `kill_channel` callbacks run on FreeSWITCH's **per-session media
 thread at 50 Hz (20 ms frames)** — a hard real-time budget. Because these
-callbacks receive **no `user_data`** parameter, per-call state lives in a
-process-global `dashmap::DashMap` keyed by session UUID (`io::CALLS`), removed
-in `kill_channel`; `runtime::hangup_active_calls` force-hangs-up any
-still-attached channels before unload so their media callbacks don't outlive
-the cdylib.
+callbacks receive **no `user_data`** parameter, per-call state typically lives
+in a process-global map keyed by session UUID, removed in `kill_channel`;
+force-hang-up any still-attached channels before unload so their media
+callbacks don't outlive the cdylib. (The `ai-agent-seat` endpoint that
+demonstrated this pattern now lives downstream in the `vox-seat` repo.)
 
 ## Architecture: `Send` requirements and DSP state
 

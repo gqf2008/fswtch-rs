@@ -3,9 +3,9 @@
 //! On macOS, FreeSWITCH module cdylibs reference `switch_*` symbols that are
 //! resolved at runtime when FreeSWITCH loads the module. The linker must be
 //! told undefined symbols are allowed (`-undefined,dynamic_lookup`), otherwise
-//! the `mod_aec3`/`mod_apm` example cdylibs fail to link. Same flag as the
-//! root ai-agent-seat build.rs. Linux shared libraries allow undefined symbols
-//! by default, so no flag is needed there.
+//! the `mod_aec3`/`mod_apm` example cdylibs fail to link. Same flag as
+//! crates/fswtch. Linux shared libraries allow undefined symbols by default,
+//! so no flag is needed there.
 
 fn main() {
     // `cargo:rustc-cdylib-link-arg` is dropped by cargo for example targets
