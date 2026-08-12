@@ -82,8 +82,10 @@ FREESWITCH_LIB_DIR=/usr/lib/freeswitch cargo build
   needs it directly). On Windows point it at a dir holding `freeswitch.lib` (a
   copy of `FreeSwitchCore.lib`) + `speexdsp.lib`, and put the `FreeSwitch.dll`
   dir on `PATH` to run linked binaries. See CLAUDE.md "Linking on Windows (MSVC)".
-- `fswtch-apm` (WebRTC AEC3) does not yet link on Windows x64 — the vendored tree
-  lacks the x86 SIMD/`cpu_info` TUs. The `fswtch` crates link and test green.
+- `fswtch-apm` (WebRTC AEC3) links and tests green on Windows x64 too: the
+  vendored tree carries the x86 SIMD/`cpu_info` TUs, compiled in an x86-only
+  CMake block (`/arch:AVX2` for the `*_avx2.cc`). See CLAUDE.md "Linking on
+  Windows (MSVC)".
 
 ## Publishing
 

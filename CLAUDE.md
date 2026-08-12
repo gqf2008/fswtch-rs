@@ -125,12 +125,18 @@ and `cargo test` links and runs the non-`live_fs` suite. Keep the default
 links; only `switch_xml_idx` was not `dllexport`-visible (handled in `xml.rs` by
 walking the transparent `switch_xml.next` field instead).
 
-> **`fswtch-apm` does not yet link on Windows x64.** The vendored WebRTC
-> audio-processing tree only carries the base TUs; the x86 SIMD dispatch
-> references `*_SSE2`/`*_AVX2`/`cpu_info::Supports` symbols whose `.cc` files are
-> not vendored (on Apple Silicon they compile out, so it never surfaced). Closing
-> that needs vendoring the WebRTC x86 SIMD closure + `/arch` flags — tracked
-> separately. The `fswtch` crates themselves link and test green.
+`fswtch-apm` (WebRTC AEC3) also links and tests green on Windows x64. The base
+AEC3 TUs dispatch at runtime (`switch (Aec3Optimization)` under
+`WEBRTC_ARCH_X86_FAMILY`, which `arch.h` defines on x86/x64) to `*_avx2.cc` /
+ooura `*_SSE2` / `cpu_info::Supports` symbols, so the vendored tree carries those
+TUs and `CMakeLists.txt` compiles them in an **x86-only** block (`arm64` is
+excluded, leaving Apple Silicon scalar/untouched): the `*_avx2.cc` get
+`/arch:AVX2` (MSVC) / `-mavx2 -mfma` (GCC/Clang) and run only when
+`cpu_info::Supports(kAVX2)` is true; `cpu_info.cc` gets `WEBRTC_ENABLE_AVX2` +
+the OS macro. One vendored deviation: `matched_filter_avx2.cc` used GNU
+vector-subscripting (`__m256[i]`/`__m128[i]`) that MSVC `cl.exe` rejects
+(upstream builds Windows with clang-cl); the lane reads/writes were rewritten via
+a float-pointer / `_mm_setr_ps`, marked with `fswtch-rs MSVC port` comments.
 
 ## Architecture: the layering contract
 

@@ -13,13 +13,15 @@ if(APPLE)
 endif()
 
 # ---------------------------------------------------------------------------
-# Scalar build policy:
-#  * Do NOT define WEBRTC_ENABLE_AVX2, WEBRTC_HAS_NEON, or MIPS_FPU_LE.
-#  * rtc_base/system/arch.h defines only WEBRTC_ARCH_ARM_FAMILY on aarch64
-#    (not WEBRTC_ARCH_X86_FAMILY, not WEBRTC_HAS_NEON), so the AEC3 SIMD
-#    dispatch (`#if defined(WEBRTC_ARCH_X86_FAMILY)` / `WEBRTC_HAS_NEON`) is
-#    excluded and the portable C++ scalar paths are compiled.
-#  * No *_avx2.cc / *_neon.cc are compiled (none are vendored).
+# SIMD build policy:
+#  * rtc_base/system/arch.h defines WEBRTC_ARCH_X86_FAMILY on x86/x64 and
+#    WEBRTC_ARCH_ARM_FAMILY on aarch64. The AEC3 runtime dispatch in the base
+#    TUs (`switch (Aec3Optimization)` under `#if defined(WEBRTC_ARCH_X86_FAMILY)`)
+#    references the *_avx2.cc / ooura *_SSE2 / cpu_info::Supports symbols, so on
+#    x86 those TUs are compiled (x86-only block below). On aarch64 that dispatch
+#    is compiled out entirely and only the portable scalar C++ paths remain.
+#  * WEBRTC_HAS_NEON / MIPS_FPU_LE are never defined: the NEON/mips kernels are
+#    not vendored, so ARM and other targets stay on the scalar C paths.
 #  * WEBRTC_APM_DEBUG_DUMP=0 disables ApmDataDumper's WavWriter/raw-file dump
 #    path, so common_audio/wav_file.h is never needed.
 #  * The neural residual echo estimator implementation is excluded entirely
@@ -90,6 +92,54 @@ target_compile_definitions(fswtch_apm PRIVATE
 )
 # Release builds get NDEBUG (disables RTC_DCHECK).
 target_compile_definitions(fswtch_apm PRIVATE $<$<CONFIG:Release>:NDEBUG>)
+
+# ---------------------------------------------------------------------------
+# x86 SIMD kernels + CPU feature detection (x86/x64 only).
+#
+# The base AEC3 TUs dispatch to these symbols at runtime under
+# WEBRTC_ARCH_X86_FAMILY, so they must be compiled and linked on every x86
+# target. Gate to x86 so ARM (e.g. Apple Silicon) builds are untouched — there
+# the dispatch is compiled out and none of these files are referenced.
+#
+# The *_avx2.cc files contain unconditional AVX2/FMA intrinsics: they must be
+# compiled with AVX2 enabled, but are only *executed* when cpu_info::Supports(
+# kAVX2) is true at runtime, so they are safe to ship on any x86 CPU.
+# ---------------------------------------------------------------------------
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64|i[3-6]86|x86|X86")
+  # cpu_info::Supports: runtime AVX2/SSE2 detection used by aec3_common.cc's
+  # DetectOptimization() and by OouraFft's use_sse2_. WEBRTC_ENABLE_AVX2 turns on
+  # the kAVX2 detection branch; the OS macro selects DetectNumberOfCores' impl.
+  target_sources(fswtch_apm PRIVATE rtc_base/cpu_info.cc)
+  set_source_files_properties(rtc_base/cpu_info.cc PROPERTIES
+      COMPILE_DEFINITIONS "WEBRTC_ENABLE_AVX2")
+  if(WIN32)
+    set_property(SOURCE rtc_base/cpu_info.cc APPEND PROPERTY COMPILE_DEFINITIONS WEBRTC_WIN)
+  elseif(APPLE)
+    set_property(SOURCE rtc_base/cpu_info.cc APPEND PROPERTY COMPILE_DEFINITIONS WEBRTC_MAC)
+  else()
+    set_property(SOURCE rtc_base/cpu_info.cc APPEND PROPERTY COMPILE_DEFINITIONS WEBRTC_LINUX)
+  endif()
+
+  # Ooura 128-FFT SSE2 kernels. SSE2 is baseline on x86-64, so no extra arch flag.
+  target_sources(fswtch_apm PRIVATE
+      common_audio/third_party/ooura/fft_size_128/ooura_fft_sse2.cc)
+
+  # AEC3 AVX2 kernels (some also use FMA intrinsics).
+  set(APM_AVX2_SRCS
+      modules/audio_processing/aec3/vector_math_avx2.cc
+      modules/audio_processing/aec3/fft_data_avx2.cc
+      modules/audio_processing/aec3/matched_filter_avx2.cc
+      modules/audio_processing/aec3/adaptive_fir_filter_avx2.cc
+      modules/audio_processing/aec3/adaptive_fir_filter_erl_avx2.cc
+  )
+  target_sources(fswtch_apm PRIVATE ${APM_AVX2_SRCS})
+  if(MSVC)
+    # /arch:AVX2 also enables the FMA intrinsics these files use.
+    set_source_files_properties(${APM_AVX2_SRCS} PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+  else()
+    set_source_files_properties(${APM_AVX2_SRCS} PROPERTIES COMPILE_OPTIONS "-mavx2;-mfma")
+  endif()
+endif()
 
 # The `cmake` crate runs `cmake --build . --target install` with
 # CMAKE_INSTALL_PREFIX set to a path it returns as the link-search dir. Install
