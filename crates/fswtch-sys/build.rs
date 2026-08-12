@@ -163,6 +163,22 @@ fn write_bundled_config_header(include_dir: &PathBuf) -> Result<(), Box<dyn Erro
 #include <inttypes.h>
 #include <sys/types.h>
 
+/*
+ * MSVC's CRT has no `ssize_t` (a POSIX type from <sys/types.h>); only MinGW, Linux
+ * and macOS provide it. FreeSWITCH's headers reach `ssize_t` via SWITCH_SSIZE_T ->
+ * switch_ssize_t (see switch_platform.h), so without this shim bindgen fails with
+ * `unknown type name 'ssize_t'` under the `*-pc-windows-msvc` target. `SSIZE_T`
+ * (from <basetsd.h>) is the pointer-width signed integer Windows does provide, so
+ * it is the correct MSVC equivalent of POSIX `ssize_t` on both 32- and 64-bit.
+ */
+#ifdef _MSC_VER
+#  include <basetsd.h>
+#  ifndef _SSIZE_T_DEFINED
+typedef SSIZE_T ssize_t;
+#    define _SSIZE_T_DEFINED
+#  endif
+#endif
+
 #define SWITCH_INT_16 short
 #define SWITCH_INT_32 int
 #define SWITCH_INT_64 long
