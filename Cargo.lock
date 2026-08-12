@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "fswtch"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "base64 0.22.1",
  "earshot",
@@ -770,7 +770,7 @@ dependencies = [
 
 [[package]]
 name = "fswtch-apm"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "fswtch",
  "fswtch-apm-sys",
@@ -778,7 +778,7 @@ dependencies = [
 
 [[package]]
 name = "fswtch-apm-sys"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "bindgen",
  "cmake",
@@ -786,7 +786,7 @@ dependencies = [
 
 [[package]]
 name = "fswtch-rt"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "tokio",
  "tracing",
@@ -794,11 +794,11 @@ dependencies = [
 
 [[package]]
 name = "fswtch-src"
-version = "0.10.0"
+version = "0.10.1"
 
 [[package]]
 name = "fswtch-sys"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "bindgen",
  "fswtch-src",
@@ -807,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "fswtch-vad"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "anyhow",
  "candle-core",
