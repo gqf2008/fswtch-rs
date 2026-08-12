@@ -205,8 +205,10 @@ impl Session {
         // "Codec decoder is not initialized" (switch_core_codec.c:815) →
         // INCOMPATIBLE_DESTINATION hangup. This matches how mod_loopback's
         // tech_init initializes its codecs.
-        let codec_flags = sys::switch_codec_flag_enum_t_SWITCH_CODEC_FLAG_ENCODE
-            | sys::switch_codec_flag_enum_t_SWITCH_CODEC_FLAG_DECODE;
+        #[allow(clippy::unnecessary_cast)] // MSVC: codec_flag enum_t=i32, flags param=u32
+        let codec_flags = (sys::switch_codec_flag_enum_t_SWITCH_CODEC_FLAG_ENCODE
+            | sys::switch_codec_flag_enum_t_SWITCH_CODEC_FLAG_DECODE)
+            as u32;
         let status = unsafe {
             sys::switch_core_codec_init_with_bitrate(
                 codec.cast::<sys::switch_codec_t>(),

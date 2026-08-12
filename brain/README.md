@@ -1,8 +1,9 @@
 # fswtch VAD-module Python brain
 
 External **business brain** for the `mod_vad_detect` fswtch VAD module. Re-implements
-ai-agent-seat's role (the brain / ASR-LLM-TTS orchestration) as a plain Python program
-over ESL — fully decoupled from the voice media path.
+the AI-seat role (the brain / ASR-LLM-TTS orchestration; the seat module itself lives
+in `vox-seat`) as a plain Python program over ESL — fully decoupled from the voice
+media path.
 
 ## Architecture
 

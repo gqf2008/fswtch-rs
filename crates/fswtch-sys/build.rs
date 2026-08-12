@@ -9,6 +9,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let Ok(lib_dir) = env::var("FREESWITCH_LIB_DIR") {
         println!("cargo:rustc-link-search=native={lib_dir}");
         println!("cargo:rustc-link-lib=freeswitch");
+        // fswtch's speex.rs references `speex_*` (SpeexEcho/Preprocess/Resampler). On ELF those
+        // resolve through libfreeswitch's transitive deps / default visibility; on Windows
+        // FreeSWITCH links speexdsp statically into FreeSwitch.dll without dllexport-ing it, so
+        // the import library cannot provide `speex_*` — link speexdsp explicitly. The import/
+        // static lib (`speexdsp.lib` / `libspeexdsp.so`) must be findable via `lib_dir` or the
+        // default search path.
+        println!("cargo:rustc-link-lib=speexdsp");
     } else if env::var_os("FREESWITCH_NO_PKG_CONFIG").is_none()
         && let Err(error) = pkg_config::Config::new().probe("freeswitch")
     {
@@ -162,6 +169,22 @@ fn write_bundled_config_header(include_dir: &PathBuf) -> Result<(), Box<dyn Erro
 #include <stddef.h>
 #include <inttypes.h>
 #include <sys/types.h>
+
+/*
+ * MSVC's CRT has no `ssize_t` (a POSIX type from <sys/types.h>); only MinGW, Linux
+ * and macOS provide it. FreeSWITCH's headers reach `ssize_t` via SWITCH_SSIZE_T ->
+ * switch_ssize_t (see switch_platform.h), so without this shim bindgen fails with
+ * `unknown type name 'ssize_t'` under the `*-pc-windows-msvc` target. `SSIZE_T`
+ * (from <basetsd.h>) is the pointer-width signed integer Windows does provide, so
+ * it is the correct MSVC equivalent of POSIX `ssize_t` on both 32- and 64-bit.
+ */
+#ifdef _MSC_VER
+#  include <basetsd.h>
+#  ifndef _SSIZE_T_DEFINED
+typedef SSIZE_T ssize_t;
+#    define _SSIZE_T_DEFINED
+#  endif
+#endif
 
 #define SWITCH_INT_16 short
 #define SWITCH_INT_32 int

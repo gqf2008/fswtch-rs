@@ -88,8 +88,9 @@ impl BitstreamType {
 
     /// The underlying integer value, for passing back to the FFI.
     #[inline]
+    #[allow(clippy::unnecessary_cast)] // enum alias: u32 on Linux/macOS, i32 on MSVC
     pub const fn as_u32(self) -> u32 {
-        self.0
+        self.0 as u32
     }
 
     /// `true` for any of the H.264 framing modes.
@@ -310,13 +311,14 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::unnecessary_cast)] // MSVC: bindgen splits tagged enums (enum_t=i32, raw const=u32)
     fn bitstream_type_round_trips() {
         for raw in [
             sys::switch_packetizer_bitstream_t_SPT_H264_BITSTREAM,
             sys::switch_packetizer_bitstream_t_SPT_VP8_BITSTREAM,
             sys::switch_packetizer_bitstream_t_SPT_INVALID_STREAM,
         ] {
-            assert_eq!(BitstreamType::from_raw(raw).as_u32(), raw);
+            assert_eq!(BitstreamType::from_raw(raw).as_u32(), raw as u32);
         }
     }
 

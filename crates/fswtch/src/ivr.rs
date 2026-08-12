@@ -15,7 +15,7 @@ use std::ptr::NonNull;
 /// [`contains`](Self::contains), matching the [`crate::ChannelFlag`] / [`crate::IoFlags`] pattern.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[repr(transparent)]
-pub struct MediaFlag(pub(crate) sys::switch_media_flag_t);
+pub struct MediaFlag(pub(crate) sys::switch_media_flag_enum_t);
 
 impl MediaFlag {
     pub const NONE: Self = Self(sys::switch_media_flag_enum_t_SMF_NONE);
@@ -33,15 +33,17 @@ impl MediaFlag {
 
     /// The raw bitset value, for FFI.
     #[inline]
+    #[allow(clippy::unnecessary_cast)] // MSVC: bindgen splits tagged enums (enum_t=i32, flag_t=u32)
     pub(crate) const fn bits(self) -> sys::switch_media_flag_t {
-        self.0
+        self.0 as sys::switch_media_flag_t
     }
 
     /// Wraps a raw `switch_media_flag_t` (e.g. an `SMF_*` constant or an OR-ed combination).
     #[inline]
     #[allow(dead_code)]
+    #[allow(clippy::unnecessary_cast)] // MSVC: bindgen splits tagged enums (enum_t=i32, flag_t=u32)
     pub(crate) const fn from_raw(v: sys::switch_media_flag_t) -> Self {
-        Self(v)
+        Self(v as sys::switch_media_flag_enum_t)
     }
 
     /// Returns `true` when every bit set in `flag` is also set in `self`. `NONE` (=0) contains only
@@ -736,23 +738,29 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::unnecessary_cast)] // MSVC: bindgen splits tagged enums (enum_t=i32, flag_t=u32)
     fn media_flag_raw_roundtrip() {
         // from_raw/bits is a pure newtype pass-through, so every SMF_* constant survives a round
         // trip and equals its variant.
         assert_eq!(
             MediaFlag::NONE.bits(),
-            sys::switch_media_flag_enum_t_SMF_NONE
+            sys::switch_media_flag_enum_t_SMF_NONE as sys::switch_media_flag_t
         );
         assert_eq!(
             MediaFlag::FORCE.bits(),
-            sys::switch_media_flag_enum_t_SMF_FORCE
+            sys::switch_media_flag_enum_t_SMF_FORCE as sys::switch_media_flag_t
         );
         assert_eq!(
-            MediaFlag::from_raw(sys::switch_media_flag_enum_t_SMF_PRIORITY).bits(),
+            MediaFlag::from_raw(
+                sys::switch_media_flag_enum_t_SMF_PRIORITY as sys::switch_media_flag_t
+            )
+            .bits(),
             MediaFlag::PRIORITY.bits()
         );
         assert_eq!(
-            MediaFlag::from_raw(sys::switch_media_flag_enum_t_SMF_IMMEDIATE),
+            MediaFlag::from_raw(
+                sys::switch_media_flag_enum_t_SMF_IMMEDIATE as sys::switch_media_flag_t
+            ),
             MediaFlag::IMMEDIATE
         );
     }
@@ -769,13 +777,15 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::unnecessary_cast)] // MSVC: bindgen splits tagged enums (enum_t=i32, flag_t=u32)
     fn media_flag_bitor_assign() {
         let mut f = MediaFlag::ECHO_ALEG;
         f |= MediaFlag::ECHO_BLEG;
         assert_eq!(
             f.bits(),
-            sys::switch_media_flag_enum_t_SMF_ECHO_ALEG
-                | sys::switch_media_flag_enum_t_SMF_ECHO_BLEG
+            (sys::switch_media_flag_enum_t_SMF_ECHO_ALEG
+                | sys::switch_media_flag_enum_t_SMF_ECHO_BLEG)
+                as sys::switch_media_flag_t
         );
         assert!(f.contains(MediaFlag::ECHO_ALEG));
         assert!(f.contains(MediaFlag::ECHO_BLEG));

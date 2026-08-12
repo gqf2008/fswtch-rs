@@ -36,7 +36,7 @@ impl MediaBugAction {
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
-pub struct MediaBugFlags(pub(crate) sys::switch_media_bug_flag_t);
+pub struct MediaBugFlags(pub(crate) sys::switch_media_bug_flag_enum_t);
 
 impl MediaBugFlags {
     pub const BOTH: Self = Self(sys::switch_media_bug_flag_enum_t_SMBF_BOTH);
@@ -60,8 +60,9 @@ impl MediaBugFlags {
     pub const READ_TEXT_STREAM: Self =
         Self(sys::switch_media_bug_flag_enum_t_SMBF_READ_TEXT_STREAM);
 
+    #[allow(clippy::unnecessary_cast)] // MSVC: bindgen splits tagged enums (enum_t=i32, flag_t=u32)
     pub(crate) const fn bits(self) -> sys::switch_media_bug_flag_t {
-        self.0
+        self.0 as sys::switch_media_bug_flag_t
     }
 }
 

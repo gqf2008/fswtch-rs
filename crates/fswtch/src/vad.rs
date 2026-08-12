@@ -84,8 +84,9 @@ impl VadState {
 
     /// The underlying integer value.
     #[inline]
+    #[allow(clippy::unnecessary_cast)] // enum alias: u32 on Linux/macOS, i32 on MSVC
     pub const fn as_u32(self) -> u32 {
-        self.0
+        self.0 as u32
     }
 
     /// `true` when this state marks the start of speech (`START_TALKING` or `TALKING`).
@@ -250,11 +251,7 @@ impl Vad {
                 // SAFETY: `raw` is a live, owned VAD. `pcm.as_mut_ptr()`/`len()` describe a valid
                 // mutable buffer for the duration of the call.
                 let state = unsafe {
-                    sys::switch_vad_process(
-                        raw.as_ptr(),
-                        pcm.as_mut_ptr(),
-                        pcm.len() as sys::switch_vad_state_t,
-                    )
+                    sys::switch_vad_process(raw.as_ptr(), pcm.as_mut_ptr(), pcm.len() as u32)
                 };
                 VadState::from_raw(state)
             }

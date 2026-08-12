@@ -6,8 +6,13 @@ pub fn root() -> PathBuf {
 
 pub fn include_dirs() -> Vec<PathBuf> {
     let root = root();
-    ["src/include", "libs/apr/include", "libs/libteletone/src"]
-        .into_iter()
-        .map(|relative| root.join(relative))
-        .collect()
+    [
+        "src/include",
+        "libs/apr/include",
+        "libs/libteletone/src",
+        "libs/speexdsp/include",
+    ]
+    .into_iter()
+    .map(|relative| root.join(relative))
+    .collect()
 }

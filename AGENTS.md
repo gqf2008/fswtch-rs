@@ -6,15 +6,13 @@ These instructions apply to the whole repository.
 
 > **Do NOT touch the sibling `vox-seat` project** (`/Users/sqb/Documents/GitHub/vox-seat`,
 > a.k.a. `/Volumes/Workspace/GitHub/vox-seat`): no edits, no builds, no test runs,
-> no git operations there. The root crate's path dependencies (`agent`, `voice-core`)
-> and `#[path]`-included shared sources point into it, so `cargo build`/`check` here
-> reads those files as compilation inputs — that read-only use is unavoidable and
-> fine; making any change there is not. (Owner instruction, 2026-07-21.)
+> no git operations there. (Owner instruction, 2026-07-21.) This workspace no longer
+> reads vox-seat at all: the root `ai-agent-seat` crate that path-depended on it
+> (`agent`, `voice-core`) and `#[path]`-included its shared sources was removed on
+> 2026-08-12 — deployable modules now live entirely in vox-seat.
 
-This is a Rust workspace for FreeSWITCH module bindings. The workspace **root
-package** is `ai-agent-seat` — an in-process FreeSWITCH AI agent endpoint module
-built as a cdylib, with its `src/` at the repo root. The library/helper crates
-live under `crates/`:
+This is a Rust workspace for FreeSWITCH module bindings. It is a **virtual
+workspace** — there is no root package; all crates live under `crates/`:
 
 - `crates/fswtch`: safe-ish helper API and compile-checked Rust module examples.
 - `crates/fswtch-sys`: raw FreeSWITCH ABI bindings and bindgen build script.
@@ -24,10 +22,11 @@ live under `crates/`:
 - `crates/fswtch-vad`: standalone FireRedVAD-Stream-VAD inference (candle, CPU) — streaming endpoint detection. No FreeSWITCH symbols, no `fswtch`/`fswtch-sys` dependency (unlike `fswtch::Vad`). Reports `SpeechStart`/`SpeechEnd` facts; barge-in judgment is downstream.
 - `crates/fswtch-rt`: process-shared tokio runtime built as a `dylib` — every deployable cdylib module shares ONE runtime/worker pool through it (`start`/`stop` are reference-counted).
 
-The deployable module (`ai-agent-seat` at the root) is a cdylib endpoint module.
-Its `[lib]` name and `module_exports! { module = … }` ident intentionally match
-the installed `.so` basename (no `mod_` prefix), because FreeSWITCH's loader
-derives the `dlsym` lookup name as `<basename>_module_interface`.
+Deployable endpoint modules built on `fswtch` live **downstream** (in the
+`vox-seat` repo), not in this workspace. A deployable cdylib module's `[lib]`
+name and `module_exports! { module = … }` ident must match the installed `.so`
+basename, because FreeSWITCH's loader derives the `dlsym` lookup name as
+`<basename>_module_interface` (it does not strip a `mod_` prefix).
 
 The `crates/fswtch-src/freeswitch/` tree contains vendored upstream FreeSWITCH
 headers, and `crates/fswtch-apm-sys/cpp/` contains vendored WebRTC audio-processing
@@ -45,15 +44,6 @@ cargo test --workspace
 cargo fmt --all --check
 cargo clippy --workspace --all-targets
 ```
-
-⚠️ `cargo fmt --all` (and `--check`) also covers the `vox-seat` path
-dependencies (`agent`, `voice-core`, and the `#[path]`-included shared
-sources): vox-seat files are not rustfmt-clean, so `cargo fmt --all --check`
-fails on their diffs — that failure is pre-existing and NOT caused by local
-edits. Never run bare `cargo fmt --all` to "fix" it: it would rewrite
-vox-seat files (a scope violation). Instead run `rustfmt` only on this
-repo's own files, e.g.
-`rustfmt --edition 2024 $(git ls-files '*.rs')`.
 
 After bulk edits (many files at once), run `cargo clean -p fswtch && cargo check -p fswtch` —
 incremental compilation can produce false-clean results by reusing stale object caches.
@@ -86,12 +76,21 @@ FREESWITCH_LIB_DIR=/usr/lib/freeswitch cargo build
 - The bundled feature does not compile or statically link FreeSWITCH itself.
 - `FREESWITCH_INCLUDE_DIR` must point at configured FreeSWITCH headers when using non-bundled bindgen; the build script expects `switch_am_config.h` to exist there.
 - `FREESWITCH_NO_PKG_CONFIG=1` disables `pkg-config` probing in `fswtch-sys`.
+- `FREESWITCH_LIB_DIR` links without pkg-config: the build script then emits
+  `link-lib=freeswitch` **and** `link-lib=speexdsp` (Windows FreeSWITCH embeds
+  speexdsp in `FreeSwitch.dll` without exporting it, so `fswtch`'s `speex.rs`
+  needs it directly). On Windows point it at a dir holding `freeswitch.lib` (a
+  copy of `FreeSwitchCore.lib`) + `speexdsp.lib`, and put the `FreeSwitch.dll`
+  dir on `PATH` to run linked binaries. See CLAUDE.md "Linking on Windows (MSVC)".
+- `fswtch-apm` (WebRTC AEC3) links and tests green on Windows x64 too: the
+  vendored tree carries the x86 SIMD/`cpu_info` TUs, compiled in an x86-only
+  CMake block (`/arch:AVX2` for the `*_avx2.cc`). See CLAUDE.md "Linking on
+  Windows (MSVC)".
 
 ## Publishing
 
 The published crates (`fswtch`, `fswtch-sys`, `fswtch-src`, `fswtch-apm`,
-`fswtch-apm-sys`) are released to crates.io in dependency order. The deployable
-module (`ai-agent-seat`) is not published.
+`fswtch-apm-sys`) are released to crates.io in dependency order.
 
 ```sh
 cargo publish -p fswtch-src

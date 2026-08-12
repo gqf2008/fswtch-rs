@@ -4,9 +4,8 @@
 //! `switch_*` symbols that are resolved at runtime when FreeSWITCH loads the
 //! module. The linker must be told undefined symbols are allowed
 //! (`-undefined,dynamic_lookup`), otherwise the example cdylibs fail to link.
-//! Same flag as the root ai-agent-seat build.rs and crates/fswtch-apm.
-//! Linux shared libraries allow undefined symbols by default, so no flag is
-//! needed there.
+//! Same flag as crates/fswtch-apm. Linux shared libraries allow undefined
+//! symbols by default, so no flag is needed there.
 
 fn main() {
     // `cargo:rustc-cdylib-link-arg` is dropped by cargo for example targets

@@ -645,6 +645,7 @@ pub enum CacheDbType {
 impl CacheDbType {
     /// Converts a raw `switch_cache_db_handle_type_t` discriminant into the safe enum. In-crate
     /// only (the `sys` alias is crate-private), so the `sys` type does not enter the public API.
+    #[allow(clippy::unnecessary_cast)] // MSVC: sys discriminant is c_int(i32); Unknown holds u32
     pub(crate) fn from_raw(v: sys::switch_cache_db_handle_type_t) -> Self {
         match v {
             sys::switch_cache_db_handle_type_t_SCDB_TYPE_CORE_DB => Self::CoreDb,
@@ -652,7 +653,7 @@ impl CacheDbType {
             sys::switch_cache_db_handle_type_t_SCDB_TYPE_DATABASE_INTERFACE => {
                 Self::DatabaseInterface
             }
-            other => Self::Unknown(other),
+            other => Self::Unknown(other as u32),
         }
     }
 }
