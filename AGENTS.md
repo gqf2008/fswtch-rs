@@ -22,13 +22,12 @@ live under `crates/`:
 - `crates/fswtch-apm`: safe Rust wrappers over the vendored WebRTC audio-processing C++ (AEC3 / high-pass filter / noise suppressor / AGC2).
 - `crates/fswtch-apm-sys`: raw generated bindings to the vendored WebRTC audio-processing C++.
 - `crates/fswtch-vad`: standalone FireRedVAD-Stream-VAD inference (candle, CPU) — streaming endpoint detection. No FreeSWITCH symbols, no `fswtch`/`fswtch-sys` dependency (unlike `fswtch::Vad`). Reports `SpeechStart`/`SpeechEnd` facts; barge-in judgment is downstream.
-- `crates/fswtch-unicast`: deployable cdylib endpoint module bridging call media over a single raw-PCM UDP socket.
 - `crates/fswtch-rt`: process-shared tokio runtime built as a `dylib` — every deployable cdylib module shares ONE runtime/worker pool through it (`start`/`stop` are reference-counted).
 
-Both deployable modules (`ai-agent-seat` at the root, `crates/fswtch-unicast`)
-are cdylib endpoint modules. Their `[lib]` name and `module_exports! { module = … }`
-ident intentionally match the installed `.so` basename (no `mod_` prefix), because
-FreeSWITCH's loader derives the `dlsym` lookup name as `<basename>_module_interface`.
+The deployable module (`ai-agent-seat` at the root) is a cdylib endpoint module.
+Its `[lib]` name and `module_exports! { module = … }` ident intentionally match
+the installed `.so` basename (no `mod_` prefix), because FreeSWITCH's loader
+derives the `dlsym` lookup name as `<basename>_module_interface`.
 
 The `crates/fswtch-src/freeswitch/` tree contains vendored upstream FreeSWITCH
 headers, and `crates/fswtch-apm-sys/cpp/` contains vendored WebRTC audio-processing
@@ -92,7 +91,7 @@ FREESWITCH_LIB_DIR=/usr/lib/freeswitch cargo build
 
 The published crates (`fswtch`, `fswtch-sys`, `fswtch-src`, `fswtch-apm`,
 `fswtch-apm-sys`) are released to crates.io in dependency order. The deployable
-modules (`ai-agent-seat`, `crates/fswtch-unicast`) are not published.
+module (`ai-agent-seat`) is not published.
 
 ```sh
 cargo publish -p fswtch-src

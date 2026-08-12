@@ -2,8 +2,8 @@
 //!
 //! The tokio `Runtime` itself does NOT live here anymore: it is owned by the
 //! process-shared [`fswtch_rt`] dylib (see `crates/fswtch-rt`). Every Rust
-//! module loaded into the same FreeSWITCH process (today: `ai_agent_seat` and
-//! `fswtch_unicast`) shares ONE runtime and ONE worker pool through it; this
+//! module loaded into the same FreeSWITCH process (today: `ai_agent_seat`)
+//! shares ONE runtime and ONE worker pool through it; this
 //! module only registers/unregisters with it (`start`/`stop`, reference-counted
 //! inside `fswtch_rt`) and provides the spawn entry points.
 //!

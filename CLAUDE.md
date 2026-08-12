@@ -26,15 +26,13 @@ Two distinct kinds of crates — do not confuse them:
   - `fswtch-src` — packaged FreeSWITCH headers; the `bundled` build reads these.
   - `fswtch-apm` / `fswtch-apm-sys` — safe + raw wrappers over the vendored
     WebRTC audio-processing C++ (AEC3 / HPF / NS / AGC2).
-  - `fswtch-unicast` — deployable cdylib endpoint module bridging call media
-    over a single raw-PCM UDP socket (UDP analogue of `mod_unicast`). Not published.
 - `brain/` is a **Python** outbound-ESL "brain" (external ASR/LLM/TTS
   orchestration for the VAD example) — not Rust, not part of the cargo workspace.
 
 ## Critical: deployable module naming
 
 Deployable `.so` modules install under their **bare name with no `mod_` prefix**
-(e.g. `fswtch_unicast.so`, **not** `mod_fswtch_unicast.so`). FreeSWITCH derives
+(e.g. `ai_agent_seat.so`, **not** `mod_ai_agent_seat.so`). FreeSWITCH derives
 the `dlsym` lookup symbol as `<basename>_module_interface` from the installed
 filename and does **not** strip a `mod_` prefix. Therefore the cdylib `[lib]`
 `name`, the installed `.so` basename, and the `module_exports! { module = … }`
@@ -54,16 +52,9 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets
 ```
 
-Build a deployable module:
-
-```sh
-cargo build -p fswtch-unicast --release   # relocated crate, still -p-addressable
-# macOS产物是 .dylib；安装时改名为 fswtch_unicast.so
-```
-
 `cargo build` with **no** `-p` builds the workspace root package (`ai-agent-seat`),
-producing `libai_agent_seat.so` (`.dylib` on macOS). Both deployable modules are
-cdylibs that link FreeSWITCH's `switch_*` symbols, so a final `cargo build` only
+producing `libai_agent_seat.so` (`.dylib` on macOS). The deployable module is a
+cdylib that links FreeSWITCH's `switch_*` symbols, so a final `cargo build` only
 succeeds when a real FreeSWITCH link library is present (`FREESWITCH_LIB_DIR` or
 pkg-config) — see the `live_fs` caveat below. `cargo check` (no link) always
 works under the default headers-only `bundled` build.
@@ -150,14 +141,15 @@ Consequences:
 
 ## Architecture: endpoint I/O model (deployable modules)
 
-`fswtch-unicast` and `ai-agent-seat` are **endpoint interfaces** driven by an
-`IoRoutines` table built via `fswtch::EndpointIoBuilder::build::<T>()`. The
-`write_frame` / `read_frame` / `kill_channel` callbacks run on FreeSWITCH's
-**per-session media thread at 50 Hz (20 ms frames)** — a hard real-time budget.
-Because these callbacks receive **no `user_data`** parameter, per-call state
-lives in a process-global `dashmap::DashMap` keyed by session UUID
-(`io::CALLS` in both modules). Reaping orphaned entries (sessions destroyed
-without `kill_channel`) is a spawned background task.
+`ai-agent-seat` is an **endpoint interface** driven by an `IoRoutines` table
+built via `fswtch::EndpointIoBuilder::build::<T>()`. The `write_frame` /
+`read_frame` / `kill_channel` callbacks run on FreeSWITCH's **per-session media
+thread at 50 Hz (20 ms frames)** — a hard real-time budget. Because these
+callbacks receive **no `user_data`** parameter, per-call state lives in a
+process-global `dashmap::DashMap` keyed by session UUID (`io::CALLS`), removed
+in `kill_channel`; `runtime::hangup_active_calls` force-hangs-up any
+still-attached channels before unload so their media callbacks don't outlive
+the cdylib.
 
 ## Architecture: `Send` requirements and DSP state
 

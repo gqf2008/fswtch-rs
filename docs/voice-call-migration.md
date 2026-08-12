@@ -326,7 +326,7 @@ extern "C" fn switch_module_shutdown() -> fswtch::Status { ... }
 > }
 > ```
 >
-> 参考 `ai-agent-seat` / `fswtch-unicast` / `mod_lifecycle` 示例。
+> 参考 `ai-agent-seat` / `mod_lifecycle` 示例。
 
 ### 3. `unsafe impl Send/Sync`(如有,可保留)
 

@@ -33,7 +33,6 @@ unwind across the FFI boundary into FreeSWITCH, and `fswtch::sys` is kept
 | Crate | Role |
 | --- | --- |
 | `ai-agent-seat` (root package, [`src/`](src)) | In-process AI agent endpoint — audio-native LLM + Volcano/Doubao TTS, kameo actors, mimalloc. `cargo build` with no `-p` builds this. |
-| [`fswtch-unicast`](crates/fswtch-unicast) | Endpoint bridging a call's media over a single raw-PCM UDP socket. |
 
 ## Architecture
 
@@ -44,7 +43,7 @@ fswtch-sys  ──bindgen──▶  FreeSWITCH switch_* ABI
 fswtch  ───────────────▶  safe wrappers (Status, Session, Channel, Event, …)
    ▲
    │  safe helpers + macros
-modules  ──────────────▶  examples/* + ai-agent-seat + fswtch-unicast
+modules  ──────────────▶  examples/* + ai-agent-seat
 ```
 
 Invariants enforced by construction:
@@ -107,7 +106,6 @@ Deployable modules link FreeSWITCH's `switch_*` symbols, so a final
 (`FREESWITCH_LIB_DIR` or pkg-config). `cargo check` (no link) always works:
 
 ```sh
-cargo build -p fswtch-unicast --release   # → fswtch_unicast.so
 cargo build -p ai-agent-seat --release    # → libai_agent_seat.so
 ```
 
@@ -130,7 +128,7 @@ MSRV: **Rust 1.87**.
 ## Deployable module naming
 
 Installed `.so` modules use their **bare name with no `mod_` prefix**
-(`fswtch_unicast.so`, **not** `mod_fswtch_unicast.so`). FreeSWITCH derives the
+(`ai_agent_seat.so`, **not** `mod_ai_agent_seat.so`). FreeSWITCH derives the
 `dlsym` symbol as `<basename>_module_interface` and does not strip `mod_`, so
 the cdylib `[lib]` name, the installed `.so` basename, and the
 `module_exports! { module = … }` ident must all agree — mismatched names fail

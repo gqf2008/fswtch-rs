@@ -50,7 +50,6 @@ members = [
     "crates/fswtch-sys",
     "crates/fswtch-src",
     "crates/fswtch-rt",
-    "crates/fswtch-unicast",
 ]
 resolver = "3"
 
