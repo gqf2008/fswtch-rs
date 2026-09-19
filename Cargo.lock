@@ -751,13 +751,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "fswtch"
+name = "fswtch-rs"
 version = "0.10.1"
 dependencies = [
  "base64 0.22.1",
  "earshot",
- "fswtch-apm",
- "fswtch-sys",
+ "fswtch-rs-apm",
+ "fswtch-rs-sys",
  "futures-util",
  "nnnoiseless",
  "reqwest",
@@ -769,15 +769,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "fswtch-apm"
+name = "fswtch-rs-apm"
 version = "0.10.1"
 dependencies = [
- "fswtch",
- "fswtch-apm-sys",
+ "fswtch-rs",
+ "fswtch-rs-apm-sys",
 ]
 
 [[package]]
-name = "fswtch-apm-sys"
+name = "fswtch-rs-apm-sys"
 version = "0.10.1"
 dependencies = [
  "bindgen",
@@ -785,7 +785,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "fswtch-rt"
+name = "fswtch-rs-rt"
 version = "0.10.1"
 dependencies = [
  "tokio",
@@ -793,20 +793,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "fswtch-src"
+name = "fswtch-rs-src"
 version = "0.10.1"
 
 [[package]]
-name = "fswtch-sys"
+name = "fswtch-rs-sys"
 version = "0.10.1"
 dependencies = [
  "bindgen",
- "fswtch-src",
+ "fswtch-rs-src",
  "pkg-config",
 ]
 
 [[package]]
-name = "fswtch-vad"
+name = "fswtch-rs-vad"
 version = "0.10.1"
 dependencies = [
  "anyhow",
