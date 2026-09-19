@@ -16,7 +16,7 @@ default = ["bundled"]
 bundled = []
 
 [build-dependencies]
-bindgen = { version = "0.71" }
+bindgen = { version = "0.72" }
 cmake = "0.1"
 
 [lints]
