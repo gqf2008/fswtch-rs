@@ -17,16 +17,16 @@ several files.
 This is a **virtual workspace** — there is no root package. All crates live
 under `crates/`:
 
-- `fswtch` — safe-ish wrapper API + compile-checked examples (MSRV **1.87**).
-- `fswtch-sys` — raw FreeSWITCH ABI via bindgen (`links = "freeswitch"`).
-- `fswtch-src` — packaged FreeSWITCH headers; the `bundled` build reads these.
-- `fswtch-apm` / `fswtch-apm-sys` — safe + raw wrappers over the vendored
+- `fswtch-rs` — safe-ish wrapper API + compile-checked examples (MSRV **1.87**).
+- `fswtch-rs-sys` — raw FreeSWITCH ABI via bindgen (`links = "freeswitch"`).
+- `fswtch-rs-src` — packaged FreeSWITCH headers; the `bundled` build reads these.
+- `fswtch-rs-apm` / `fswtch-rs-apm-sys` — safe + raw wrappers over the vendored
   WebRTC audio-processing C++ (AEC3 / HPF / NS / AGC2).
-- `fswtch-vad` — standalone FireRedVAD-Stream-VAD inference (candle, CPU); no
+- `fswtch-rs-vad` — standalone FireRedVAD-Stream-VAD inference (candle, CPU); no
   FreeSWITCH symbols.
-- `fswtch-rt` — process-shared tokio runtime `dylib` shared by deployable modules.
+- `fswtch-rs-rt` — process-shared tokio runtime `dylib` shared by deployable modules.
 
-Deployable endpoint modules built on `fswtch` live **downstream** (e.g. the
+Deployable endpoint modules built on `fswtch-rs` live **downstream** (e.g. the
 `vox-seat` repo), not in this workspace. `brain/` is a **Python** outbound-ESL
 "brain" (external ASR/LLM/TTS orchestration for the VAD example) — not Rust,
 not part of the cargo workspace.
@@ -46,9 +46,9 @@ in-repo examples use the `mod_*` form, e.g. `mod_hello.so` →
 Prefer focused checks during development (full matrix in README "Build"):
 
 ```sh
-cargo check -p fswtch-sys
-cargo check -p fswtch --examples        # examples are cdylib modules — type-check, don't run
-cargo check -p fswtch-apm --examples
+cargo check -p fswtch-rs-sys
+cargo check -p fswtch-rs --examples        # examples are cdylib modules — type-check, don't run
+cargo check -p fswtch-rs-apm --examples
 cargo test --workspace
 cargo fmt --all --check
 cargo clippy --workspace --all-targets
@@ -63,9 +63,9 @@ or pkg-config) — see the `live_fs` caveat below. `cargo check` (no link) alway
 works under the default headers-only `bundled` build, including `--examples`
 and `--all-targets`.
 
-Run a single test: `cargo test -p fswtch <name>` (e.g.
-`cargo test -p fswtch resample::tests`). Tests live inline in each
-`crates/fswtch/src/*.rs` module, not in a separate `tests/` dir.
+Run a single test: `cargo test -p fswtch-rs <name>` (e.g.
+`cargo test -p fswtch-rs resample::tests`). Tests live inline in each
+`crates/fswtch-rs/src/*.rs` module, not in a separate `tests/` dir.
 
 ### `live_fs` feature — common false-failure source
 
@@ -76,7 +76,7 @@ will fail to link under the default build. They only run when a real FreeSWITCH
 build is reachable:
 
 ```sh
-FREESWITCH_LIB_DIR=/usr/lib/freeswitch cargo test -p fswtch --features live_fs
+FREESWITCH_LIB_DIR=/usr/lib/freeswitch cargo test -p fswtch-rs --features live_fs
 # or via pkg-config automatically
 ```
 
@@ -91,14 +91,14 @@ fails with link errors, check whether the failing test needs `live_fs`.
 ### Incremental false-clean caveat
 
 After bulk edits across many files, run
-`cargo clean -p fswtch && cargo check -p fswtch` — incremental compilation can
+`cargo clean -p fswtch-rs && cargo check -p fswtch-rs` — incremental compilation can
 report false-clean by reusing stale object caches.
 
 ### Bindings against a local FreeSWITCH install
 
 ```sh
 FREESWITCH_INCLUDE_DIR=/usr/include/freeswitch \
-  cargo check -p fswtch-sys --no-default-features --features bindgen
+  cargo check -p fswtch-rs-sys --no-default-features --features bindgen
 # FREESWITCH_INCLUDE_DIR must contain a configured switch_am_config.h (i.e. ./configure ran).
 # Linking without pkg-config: FREESWITCH_LIB_DIR=/usr/lib/freeswitch cargo build
 # FREESWITCH_NO_PKG_CONFIG=1 disables pkg-config probing entirely.
@@ -114,18 +114,18 @@ Windows FreeSWITCH build (source `x64\Release` output):
   (a copy of `FreeSwitchCore.lib`, the import lib for `FreeSwitch.dll`) **and
   `speexdsp.lib`** (a copy of the statically-linked `libspeexdsp.lib` — Windows
   FreeSWITCH embeds speexdsp in `FreeSwitch.dll` without exporting it, so
-  `fswtch`'s `speex.rs` needs it linked directly). `build.rs` emits both
+  `fswtch-rs`'s `speex.rs` needs it linked directly). `build.rs` emits both
   `link-lib=freeswitch` and `link-lib=speexdsp` on this path.
 - The directory holding `FreeSwitch.dll` and its dependency DLLs (e.g.
   `x64\Release`) must be on `PATH` for any linked binary to **run** (`cargo test`).
 
-With those set, `cargo build -p fswtch --examples` produces real `.dll` modules
+With those set, `cargo build -p fswtch-rs --examples` produces real `.dll` modules
 and `cargo test` links and runs the non-`live_fs` suite. Keep the default
-`bundled` headers for bindgen — they match the local ABI for everything fswtch
+`bundled` headers for bindgen — they match the local ABI for everything fswtch-rs
 links; only `switch_xml_idx` was not `dllexport`-visible (handled in `xml.rs` by
 walking the transparent `switch_xml.next` field instead).
 
-`fswtch-apm` (WebRTC AEC3) also links and tests green on Windows x64. The base
+`fswtch-rs-apm` (WebRTC AEC3) also links and tests green on Windows x64. The base
 AEC3 TUs dispatch at runtime (`switch (Aec3Optimization)` under
 `WEBRTC_ARCH_X86_FAMILY`, which `arch.h` defines on x86/x64) to `*_avx2.cc` /
 ooura `*_SSE2` / `cpu_info::Supports` symbols, so the vendored tree carries those
@@ -140,8 +140,8 @@ a float-pointer / `_mm_setr_ps`, marked with `fswtch-rs MSVC port` comments.
 
 ## Architecture: the layering contract
 
-`fswtch-sys` → `fswtch` → examples/modules. The single most important
-invariant: **`fswtch::sys` is `pub(crate)`**. No `*-sys` type may appear in any
+`fswtch-rs-sys` → `fswtch-rs` → examples/modules. The single most important
+invariant: **`fswtch_rs::sys` is `pub(crate)`**. No `*-sys` type may appear in any
 documented public signature. This is enforced by construction:
 
 - All callback macros (`api_callback!`, `app_callback!`, `chat_callback!`,
@@ -157,7 +157,7 @@ documented public signature. This is enforced by construction:
   surface** for FreeSWITCH calls; `lib.rs` carries `#![allow(dead_code)]` so this
   surface stays complete without per-item `#[allow]` noise.
 
-When extending coverage, **prefer adding a focused safe helper to `fswtch`** over
+When extending coverage, **prefer adding a focused safe helper to `fswtch-rs`** over
 reaching for raw `sys::` types in a downstream module. cJSON is deliberately not
 wrapped — use `serde_json` in modules.
 
@@ -166,7 +166,7 @@ wrapped — use `serde_json` in modules.
 Every `*_callback!` / `module_load!` / `module_shutdown!` / `module_runtime!` body runs inside `__panic_boundary!`
 (`catch_unwind` + `AssertUnwindSafe`), so a Rust panic can never unwind across
 the `unsafe extern "C"` boundary into FreeSWITCH (which would abort the whole FS
-process). On panic, it logs via `fswtch::log_error` and returns
+process). On panic, it logs via `fswtch_rs::log_error` and returns
 `Status::GENERR` (status-returning callbacks) or unit (void callbacks).
 
 Consequences:
@@ -183,8 +183,8 @@ Consequences:
 
 ## Architecture: endpoint I/O model (deployable modules)
 
-An endpoint interface built on `fswtch` is driven by an `IoRoutines` table
-built via `fswtch::EndpointIoBuilder::build::<T>()`. The `write_frame` /
+An endpoint interface built on `fswtch-rs` is driven by an `IoRoutines` table
+built via `fswtch_rs::EndpointIoBuilder::build::<T>()`. The `write_frame` /
 `read_frame` / `kill_channel` callbacks run on FreeSWITCH's **per-session media
 thread at 50 Hz (20 ms frames)** — a hard real-time budget. Because these
 callbacks receive **no `user_data`** parameter, per-call state typically lives
@@ -198,9 +198,9 @@ demonstrated this pattern now lives downstream in the `vox-seat` repo.)
 Since 0.3.0, `MediaBugHandler` and `TaskHandler` are `Send` — the boxed handler
 is moved from the registration thread to FreeSWITCH's per-session media thread
 and reached via `&mut self`. Handler state that embeds auto-`!Send` types (raw
-pointers, the WebRTC DSP handles in `fswtch-apm`) must `unsafe impl Send`; this
+pointers, the WebRTC DSP handles in `fswtch-rs-apm`) must `unsafe impl Send`; this
 is sound because each handler's callbacks are serialized by the trampoline on the
-single media thread. See `crates/fswtch-apm/examples/mod_aec3.rs` for the worked
+single media thread. See `crates/fswtch-rs-apm/examples/mod_aec3.rs` for the worked
 pattern.
 
 ## Coding guidelines (workspace-enforced)
@@ -212,22 +212,22 @@ Workspace lints in the root `Cargo.toml` are **deny**-level and must stay green:
   `# Safety` section documenting the contract.
 - Keep `unsafe` blocks small and local to the FFI operation they justify.
 - Prefer `NonNull`, `CStr`, and the status-conversion helpers
-  (`status_to_result`, `SwitchError`) over unchecked raw pointers in `fswtch`.
+  (`status_to_result`, `SwitchError`) over unchecked raw pointers in `fswtch-rs`.
 - Never hand-edit generated bindgen output in `OUT_DIR`. Update
-  `crates/fswtch-sys/build.rs` or the relevant headers; bindgen allowlist stays
+  `crates/fswtch-rs-sys/build.rs` or the relevant headers; bindgen allowlist stays
   narrow (`switch_.*`, `speex_.*`) unless the public ABI surface intentionally
   expands.
 - `qualirs.toml` is the structural-quality config. It excludes vendored trees,
-  `crates/fswtch-sys/src/fallback.rs` (raw fallback ABI where binding-shape
+  `crates/fswtch-rs-sys/src/fallback.rs` (raw fallback ABI where binding-shape
   smells are expected), tests, and examples from analysis.
 
 ## Vendored / third-party — do not reformat or refactor
 
-- `crates/fswtch-src/freeswitch/` — FreeSWITCH headers.
-- `crates/fswtch-apm-sys/cpp/` — vendored WebRTC audio-processing C++.
-- `crates/fswtch-sys/src/fallback.rs` — raw fallback ABI declarations.
+- `crates/fswtch-rs-src/freeswitch/` — FreeSWITCH headers.
+- `crates/fswtch-rs-apm-sys/cpp/` — vendored WebRTC audio-processing C++.
+- `crates/fswtch-rs-sys/src/fallback.rs` — raw fallback ABI declarations.
 - A root-level `freeswitch/` tree, if present, is also vendored. The non-bundled
-  local-include fallback in `crates/fswtch-sys/build.rs`
+  local-include fallback in `crates/fswtch-rs-sys/build.rs`
   (`local_workspace_include_dirs`) expects `freeswitch/src/include` and sibling
   libs at the repo root; it is only reached when neither `bundled` nor
   `FREESWITCH_INCLUDE_DIR` is set.
@@ -237,7 +237,7 @@ Workspace lints in the root `Cargo.toml` are **deny**-level and must stay green:
 Publish in dependency order (run focused checks first):
 
 ```sh
-cargo publish -p fswtch-src
-cargo publish -p fswtch-sys
-cargo publish -p fswtch
+cargo publish -p fswtch-rs-src
+cargo publish -p fswtch-rs-sys
+cargo publish -p fswtch-rs
 ```

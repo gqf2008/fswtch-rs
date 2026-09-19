@@ -34,7 +34,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # bindgen (fswtch-sys) needs libclang; cmake + a C++ toolchain (fswtch-apm-sys)
+      # bindgen (fswtch-rs-sys) needs libclang; cmake + a C++ toolchain (fswtch-rs-apm-sys)
       # are already present on the hosted runners.
       - name: Install libclang (Linux)
         if: runner.os == 'Linux'

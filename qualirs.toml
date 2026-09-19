@@ -4,10 +4,10 @@ exclude_paths = [
     ".git",
     "node_modules",
     "freeswitch",
-    "crates/fswtch-src/freeswitch",
+    "crates/fswtch-rs-src/freeswitch",
     # Raw fallback ABI declarations mirror FreeSWITCH C headers. The safe-ish API lives in
-    # `crates/fswtch`; structural smells in this file are expected binding shape.
-    "crates/fswtch-sys/src/fallback.rs",
+    # `crates/fswtch-rs`; structural smells in this file are expected binding shape.
+    "crates/fswtch-rs-sys/src/fallback.rs",
 ]
 ignore_findings = []
 min_severity = "warning"

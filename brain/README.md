@@ -1,6 +1,6 @@
-# fswtch VAD-module Python brain
+# fswtch-rs VAD-module Python brain
 
-External **business brain** for the `mod_vad_detect` fswtch VAD module. Re-implements
+External **business brain** for the `mod_vad_detect` fswtch-rs VAD module. Re-implements
 the AI-seat role (the brain / ASR-LLM-TTS orchestration; the seat module itself lives
 in `vox-seat`) as a plain Python program over ESL — fully decoupled from the voice
 media path.
@@ -21,7 +21,7 @@ the dialplan `socket` application. Each call gets its own connection + handler t
 └──────────────────────────────────┘         └──────────────────────────────┘
 ```
 
-- **VAD module** (`crates/fswtch/examples/mod_vad_detect.rs`, an FS endpoint): VAD runs
+- **VAD module** (`crates/fswtch-rs/examples/mod_vad_detect.rs`, an FS endpoint): VAD runs
   locally in `write_frame`; the bot is the call terminus. It ferries audio + VAD state
   as ESL events, and plays TTS back. Reusable, brain-agnostic.
 - **Python brain** (this package): listens for outbound ESL connections, parks the call,

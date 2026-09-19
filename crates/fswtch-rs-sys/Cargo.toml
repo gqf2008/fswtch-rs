@@ -1,0 +1,23 @@
+[package]
+name = "fswtch-rs-sys"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description.workspace = true
+readme.workspace = true
+repository.workspace = true
+links = "freeswitch"
+build = "build.rs"
+
+[features]
+default = ["bundled"]
+bundled = ["dep:fswtch-rs-src"]
+
+[build-dependencies]
+bindgen = { version = "0.72" }
+fswtch-rs-src = { version = "0.10.1", path = "../fswtch-rs-src", optional = true }
+pkg-config = "0.3"
+
+[lints]
+workspace = true
