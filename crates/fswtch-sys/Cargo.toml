@@ -15,7 +15,7 @@ default = ["bundled"]
 bundled = ["dep:fswtch-src"]
 
 [build-dependencies]
-bindgen = { version = "0.71" }
+bindgen = { version = "0.72" }
 fswtch-src = { version = "0.10.1", path = "../fswtch-src", optional = true }
 pkg-config = "0.3"
 
