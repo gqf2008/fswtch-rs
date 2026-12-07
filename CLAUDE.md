@@ -21,7 +21,7 @@ under `crates/`:
 - `fswtch-rs-sys` — raw FreeSWITCH ABI via bindgen (`links = "freeswitch"`).
 - `fswtch-rs-src` — packaged FreeSWITCH headers; the `bundled` build reads these.
 - `fswtch-rs-apm` / `fswtch-rs-apm-sys` — safe + raw wrappers over the vendored
-  WebRTC audio-processing C++ (AEC3 / HPF / NS / AGC2).
+  WebRTC audio-processing C++ (AEC3 / HPF / NS / full AGC2).
 - `fswtch-rs-vad` — standalone FireRedVAD **streaming** VAD inference (candle, CPU);
   no FreeSWITCH symbols; reports `SpeechStarted`/`SpeechEnded` facts only
   (barge-in judgment is downstream).

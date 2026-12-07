@@ -3,9 +3,26 @@
 Documents the FFI-bridge port of WebRTC AEC3 into the `fswtch-rs` Rust workspace. Audience: auditors
 checking the port + future maintainers tracing the build decisions.
 
+## 0.13.0-alpha.1 update (supersedes the shim/stub statements below)
+
+- Pinned to official WebRTC main `f08981a2` (2026-12-01), not the earlier GN-only mirror.
+  `cpp/VENDORED_PIN` records the WebRTC and Chromium pins.
+- The fake QMF and resampler shims are gone. `common_audio/signal_processing/splitting_filter.c`
+  and the `PushResampler`/`PushSincResampler`/`SincResampler` closure are now the real upstream
+  float implementations (the QMF is the 32 kHz two-band path; 16 kHz is single-band).
+- Full AGC2 is vendored: `GainController2` with adaptive digital gain, input volume controller,
+  saturation protector, clipping predictor, speech level estimator, RNN VAD, PFFFT, and the
+  rnnoise weights, behind `fswtch_agc2_full_*` and the safe Rust `Agc2` type.
+- Remaining shims are limited to the non-DSP utility layer (`absl` std mappings, `rtc_base`
+  checks/logging, no-op metrics, the minimal `Environment`, and two header-only forward
+  declarations). Real Abseil, Perfetto, and the `webrtc::AudioProcessing` runtime are not built.
+- The sections below describe the earlier AEC3-only snapshot; keep them as history, but the
+  "Functional stubs" and "scalar only" notes no longer apply.
+
 ## Source
 
-- Upstream: WebRTC AEC3 from `maitrungduc1410/webrtc` (a full GN-only mirror of official WebRTC).
+- Upstream: official WebRTC (`https://webrtc.googlesource.com/src`), pin `f08981a2`
+  (2026-12-01). The original port used a GN-only mirror; that history is retained below.
 - Path: `modules/audio_processing/aec3/` (the DSP) + `common_audio/third_party/ooura/fft_size_128/`
   (the 128-pt FFT) + a small set of real `modules/audio_processing/` + `common_audio/` helpers.
 - The fork is GN-only (no standalone CMake); it depends on the Chromium `build/` tree via

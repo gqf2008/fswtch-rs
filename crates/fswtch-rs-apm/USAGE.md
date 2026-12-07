@@ -1,7 +1,9 @@
 # fswtch-rs-apm
 
-Safe Rust bindings over WebRTC **AEC3** (acoustic echo cancellation), built as an FFI bridge over
-the vendored WebRTC C++ and wrapped in the `fswtch-rs` FFI style (`NonNull` + `Drop` + `# Safety`).
+Safe Rust bindings over the vendored WebRTC audio-processing C++: **AEC3** (acoustic echo
+cancellation), **NS** (noise suppression), **HPF** (high-pass filter), and the full **AGC2**
+(automatic gain control: input-volume controller, adaptive digital gain, RNN VAD, limiter). Built
+as an FFI bridge and wrapped in the `fswtch-rs` FFI style (`NonNull` + `Drop` + `# Safety`).
 
 > Echo cancellation removes the far-end (loudspeaker) signal that leaks into the near-end
 > microphone. Feed what the caller hears (`render`) and what the mic picks up (`capture`); AEC3
@@ -11,11 +13,14 @@ the vendored WebRTC C++ and wrapped in the `fswtch-rs` FFI style (`NonNull` + `D
 
 | Crate | Role |
 |-------|------|
-| `fswtch-rs-apm-sys` | Builds the vendored AEC3 C++ (`crates/fswtch-rs-apm-sys/cpp/`) via CMake into `libfswtch_apm.a`, runs `bindgen` on the thin C ABI in `cpp/wrapper/aec3_c_api.h`, and links the C++ runtime. Raw `extern "C"` bindings live here. |
-| `fswtch-rs-apm` | Safe, owned wrapper ([`EchoCanceller3`](crate::EchoCanceller3)) over the raw ABI. This is the crate to depend on. |
+| `fswtch-rs-apm-sys` | Builds the vendored WebRTC C++ (`crates/fswtch-rs-apm-sys/cpp/`) via CMake into `libfswtch_apm.a`, runs `bindgen` on the thin C ABIs in `cpp/wrapper/`, and links the C++ runtime. Raw `extern "C"` bindings live here. |
+| `fswtch-rs-apm` | Safe, owned wrappers ([`EchoCanceller3`], [`NoiseSuppressor`], [`HighPassFilter`], [`GainController2`], and the full [`Agc2`]) over the raw ABIs. This is the crate to depend on. |
 
-The build is **scalar / portable** (no AVX2/NEON), **neural residual echo estimator disabled**, and
-the **default AEC3 config** is used (no per-field `Config` builder yet).
+On x86/x64 the build compiles the upstream AVX2/SSE2 kernels with runtime CPU dispatch; on
+aarch64 it stays on the portable scalar paths. The two-band QMF (32 kHz) and the
+`PushResampler`/`SincResampler` are the real upstream implementations, not stubs. The neural
+residual echo estimator is not vendored (AEC3 receives `nullptr` and uses the traditional
+residual-echo path).
 
 ## Quick start
 
@@ -46,10 +51,10 @@ the FFI boundary (the C ABI only sees a raw pointer).
   **`capture` = near-end** (mic). `process_capture` modifies `capture` in place.
 - **`level_change`**: set `true` when the capture gain is known to have changed since the last
   frame (toggles AEC3's filter-divergence protection). `false` is correct for steady gain.
-- **Sample rates:** `8000` / `16000` / `48000` are supported. **`16000` is recommended** (1 band →
-  no band splitting; the QMF/resampler stubs are never exercised). `48000` uses the real
-  `three_band_filter_bank`. **`32000` is not supported yet** (2-band QMF is a stub — see
-  porting-docs).
+- **Sample rates:** `EchoCanceller3` accepts `16000` and `48000`; **`16000` is recommended**
+  (single band, no band splitting). `48000` uses the real `three_band_filter_bank`. The real
+  two-band QMF used at 32 kHz is vendored and covered by an internal test, but the public
+  `EchoCanceller3` constructor still rejects 32 kHz; `Agc2` accepts 16/32/48 kHz.
 - **Concurrency:** `AnalyzeRender` is the only method safe to call concurrently with the capture
   side. All capture-side calls (`process_capture`, `set_delay`, …) must be serialized by the
   caller — `EchoCanceller3` is `!Send` / `!Sync`.
@@ -87,6 +92,38 @@ let aec = EchoCanceller3::with_config(&cfg, 16_000, 1, 1)?;
 | `erle_min` | 1.0 | ERLE estimate floor (linear, not dB). |
 | `erle_max_l` | 4.0 | ERLE cap, low bands (linear; ~12 dB). |
 | `erle_max_h` | 1.5 | ERLE cap, high bands (linear; ~3.5 dB). |
+
+## Full AGC2 (`Agc2`)
+
+The full upstream `GainController2`: input-volume controller, adaptive digital gain, saturation
+protector, clipping predictor, speech level estimator, RNN VAD, and the fixed digital gain +
+limiter. This is distinct from the older [`GainController2`] stage type, which remains the
+fixed-gain + limiter path for compatibility.
+
+```rust
+use fswtch_rs_apm::{Agc2, Agc2Config};
+
+let cfg = Agc2Config::new(16_000, 1)?
+    .input_volume_controller(true)
+    .adaptive_digital(true)
+    .fixed_digital_gain_db(0.0);
+let mut agc = Agc2::new(&cfg)?;
+
+// Per 10 ms tick:
+agc.analyze(applied_input_volume, &frame)?;       // clipping prediction / input-volume analysis
+agc.process(input_volume_changed, &mut frame)?;   // adaptive + fixed gain + limiter, in place
+if let Some(volume) = agc.recommended_input_volume() {
+    // Apply at the audio HAL / mixer.
+}
+# Ok::<(), fswtch_rs_apm::Agc2Error>(())
+```
+
+- Frames are interleaved `i16`, exactly `sample_rate_hz / 100` samples per channel (10 ms).
+- Rates: 16/32/48 kHz; channels >= 1. `Agc2` is `!Send` / `!Sync`; serialize calls per handle.
+- `recommended_input_volume()` returns `Some` after processing when the input-volume controller
+  is enabled and has produced a recommendation.
+- `set_fixed_gain_db` and `set_capture_output_used` update runtime state without recreating the
+  controller.
 
 ## FreeSWITCH integration (`mod_aec3`)
 
@@ -129,22 +166,23 @@ provide `FREESWITCH_INCLUDE_DIR` + `FREESWITCH_LIB_DIR` (or pkg-config) for it.
 
 ## Known limitations
 
-- **Scalar only** — AVX2/NEON SIMD paths are not compiled (portable C++ scalar). On x86_64 the
-  ooura SSE2 path (`ooura_fft_sse2.cc`) is not vendored; the scalar path is used. SIMD enablement
-  is deferred.
+- **SIMD** — x86/x64 compiles the upstream AVX2/SSE2 AEC3, AGC2 RNN-VAD and resampler kernels
+  with runtime dispatch; aarch64 stays on the portable scalar paths (no NEON kernels vendored).
 - **Neural residual echo estimator disabled** — the constructor receives `nullptr`, selecting the
   traditional residual-echo-estimator path (no protobuf / model runtime needed).
-- **`32000` Hz unsupported** — the 2-band QMF split (`WebRtcSpl_AnalysisQMF`) is a functional stub
-  (copy). Use `16000` (default) or `48000`.
+- **`EchoCanceller3` accepts 16/48 kHz only** — the real 32 kHz QMF path is vendored and tested
+  internally, but not exposed through the public AEC3 constructor. Use `16000` (recommended) or
+  `48000`.
 - **`Config` exposes the high-frequency knobs** (filter lengths, delay headroom, `ep_strength`,
   ERLE bounds); other `EchoCanceller3Config` fields stay at the WebRTC defaults.
 - **`!Send` / `!Sync`** — capture-side calls must be serialized (one thread per handle).
 
 ## Verification
 
-- `cargo test -p fswtch-rs-apm --lib` — 12 unit tests, incl. `cancels_a_real_echo` (a synthetic
+- `cargo test -p fswtch-rs-apm --lib` — 36 unit tests, incl. `cancels_a_real_echo` (a synthetic
   broadband-noise echo is cancelled to **~67 dB ERLE** on aarch64, proving the wrapper feeds
-  render/capture in sync) + `Config` default/builder/`with_config` tests.
+  render/capture in sync), the 32 kHz two-band QMF path, the AEC3/NS/HPF suites, and the
+  full-AGC2 adaptive/IVC/RNN-VAD/determinism/stability tests.
 - `cargo check --example mod_aec3` — type-checks the FreeSWITCH module without linking.
 - The full Docker smoke (above) is the end-to-end gate (pending a running Docker daemon in this
   environment).
