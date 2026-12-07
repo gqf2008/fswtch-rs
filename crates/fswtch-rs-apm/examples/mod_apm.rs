@@ -10,13 +10,15 @@
 //!   HPF → AEC3.process_capture → NS → AGC2. 20 ms SLIN frames are split into two 10 ms ticks;
 //!   any error / unsupported rate falls through to passthrough so a call is never crashed.
 //!
-//! AGC2 is used as fixed-gain 0 dB + limiter (no adaptive/RNN). AEC3 uses the default config.
+//! In the media path AGC2 is the full `Agc2` (input-volume controller + adaptive digital gain
+//! with the internal RNN VAD). The smoke uses the default AGC2 config (limiter only) so its ERLE
+//! metric stays gain-neutral. AEC3 uses the default config.
 
 use fswtch_rs::{
     MediaBugAction, MediaBugConfig, MediaBugContext, MediaBugFlags, MediaBugHandler, MediaFrame,
     MediaFrameMut,
 };
-use fswtch_rs_apm::{EchoCanceller3, GainController2, HighPassFilter, NoiseSuppressor, NsLevel};
+use fswtch_rs_apm::{Agc2, Agc2Config, EchoCanceller3, HighPassFilter, NoiseSuppressor, NsLevel};
 
 fswtch_rs::module_exports! {
     module = mod_apm,
@@ -34,7 +36,7 @@ const APM_APP: fswtch_rs::ApplicationInfo = fswtch_rs::ApplicationInfo::new(
 struct ApmState {
     aec: Option<EchoCanceller3>,
     ns: Option<NoiseSuppressor>,
-    agc2: Option<GainController2>,
+    agc2: Option<Agc2>,
     hpf: Option<HighPassFilter>,
     rate: i32,
     channels: usize,
@@ -45,7 +47,7 @@ struct ApmState {
 }
 
 // SAFETY: `ApmState` is auto-`!Send` only because the WebRTC DSP handles (`EchoCanceller3`,
-// `NoiseSuppressor`, `GainController2`, `HighPassFilter`) each hold a `NonNull` to their C++
+// `NoiseSuppressor`, `Agc2`, `HighPassFilter`) each hold a `NonNull` to their C++
 // state (an auto-trait derivation, not real thread affinity — these modules have no thread-local
 // storage). A `MediaBugHandler` is `Box::into_raw`'d on the registration thread and dispatched by
 // FreeSWITCH's per-session media thread; each bug's callbacks are serialized by the trampoline,
@@ -80,11 +82,13 @@ impl ApmState {
         if self.aec.is_some() {
             return self.rate == rate && self.channels == channels;
         }
-        // AEC3 default config, NS 12 dB, AGC2 fixed 0 dB + limiter, HPF.
+        // AEC3 default config, NS 12 dB, full AGC2 (IVC + adaptive digital + RNN VAD), HPF.
+        let agc2 = Agc2Config::new(rate, channels)
+            .and_then(|c| Agc2::new(&c.input_volume_controller(true).adaptive_digital(true)));
         let (aec, ns, agc2, hpf) = match (
             EchoCanceller3::new(rate, channels, channels),
             NoiseSuppressor::new(NsLevel::Db12, rate, channels),
-            GainController2::new(0.0, true, rate, channels),
+            agc2,
             HighPassFilter::new(rate, channels),
         ) {
             (Ok(a), Ok(n), Ok(g), Ok(h)) => (a, n, g, h),
@@ -172,11 +176,13 @@ impl MediaBugHandler for ApmState {
             if half.len() != chunk {
                 break;
             }
-            // HPF -> AEC3 -> NS -> AGC2. Each stage mutates the slice in place.
-            if hpf.process(half, ch).is_err()
+            // AGC2 analyses the unprocessed capture first (clipping prediction / input-volume
+            // analysis), then HPF -> AEC3 -> NS -> AGC2 process each mutate the slice in place.
+            if agc2.analyze(0, half).is_err()
+                || hpf.process(half, ch).is_err()
                 || aec.process_capture(half, ch, false).is_err()
                 || ns.process(half, ch).is_err()
-                || agc2.process(half, ch).is_err()
+                || agc2.process(false, half).is_err()
             {
                 fswtch_rs::log_error("mod_apm", "chain stage failed");
                 break;
@@ -253,7 +259,7 @@ fswtch_rs::api_callback! {
                 return fswtch_rs::FALSE;
             }
         };
-        let mut agc2 = match GainController2::new(0.0, true, RATE, CH) {
+        let mut agc2 = match Agc2Config::new(RATE, CH).and_then(|c| Agc2::new(&c)) {
             Ok(g) => g,
             Err(e) => {
                 let _ = stream.write(&format!("apm fail agc2: {e}\n"));
@@ -297,7 +303,7 @@ fswtch_rs::api_callback! {
             if hpf.process(c, CH).is_err()
                 || aec.process_capture(c, CH, false).is_err()
                 || ns.process(c, CH).is_err()
-                || agc2.process(c, CH).is_err()
+                || agc2.process(false, c).is_err()
             {
                 let _ = stream.write("apm fail chain\n");
                 return fswtch_rs::FALSE;

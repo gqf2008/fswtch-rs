@@ -27,6 +27,9 @@ remain out of scope.
   AGC2 tuning is validated before it reaches the DSP: non-finite values are
   rejected (a NaN gain would otherwise reach the float -> int16 conversion),
   as are out-of-range input-volume settings and channel counts outside 1-2.
+- `mod_apm` now runs the full `Agc2` in the media path (input-volume controller,
+  adaptive digital gain, RNN VAD); its smoke keeps the default AGC2 config so
+  the ERLE gate stays gain-neutral.
 - WebRTC `LICENSE` / `PATENTS` / `AUTHORS`, `VENDORED_PIN`,
   `THIRD_PARTY_LICENSES.md`, and a third-party README are included.
 - Existing stage APIs and C ABIs are unchanged.
