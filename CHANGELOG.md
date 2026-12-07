@@ -2,6 +2,16 @@
 
 All notable changes to this workspace.
 
+## 0.11.2
+
+- No public API changes. Internal cleanup: inline test modules moved to file
+  ends, `as_*` accessors take `&self`, unused internal APM accessors removed.
+- CI now denies warnings (`cargo clippy --workspace --all-targets -- -D
+  warnings`), runs workspace lib tests on macOS, checks MSRV 1.88, verifies
+  `cargo package --list` contents, and has a tag-triggered release workflow.
+- Lockfile: `earshot` 1.1.0 -> 1.2.2 (accuracy/speed fixes; the `earshot = "1"`
+  requirement is unchanged).
+
 ## 0.11.1
 
 - Give `fswtch-rs-apm` / `fswtch-rs-apm-sys` crate-specific descriptions.

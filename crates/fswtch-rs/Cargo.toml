@@ -13,7 +13,7 @@ repository.workspace = true
 rust-version = "1.88"
 
 [dependencies]
-fswtch-rs-sys = { version = "0.11.1", path = "../fswtch-rs-sys" }
+fswtch-rs-sys = { version = "0.11.2", path = "../fswtch-rs-sys" }
 rubato = "3"
 wide = "0.7"
 nnnoiseless = { version = "0.5", default-features = false, optional = true }
