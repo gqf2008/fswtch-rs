@@ -27,6 +27,9 @@ pub use ns::*;
 mod agc2;
 pub use agc2::*;
 
+mod agc2_full;
+pub use agc2_full::*;
+
 /// Returns the version of the AEC3 C ABI exposed by the bundled C++.
 ///
 /// Exists to prove the `cmake -> static lib -> bindgen -> Rust` pipeline end to end.

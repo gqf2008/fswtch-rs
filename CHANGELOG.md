@@ -2,6 +2,48 @@
 
 All notable changes to this workspace.
 
+## 0.13.0-alpha.1
+
+Pre-release of the narrowed WebRTC APM port: AEC3, NS, full AGC2, and HPF.
+The unified `webrtc::AudioProcessing` runtime, AGC1, AECM, GMM VAD, and RER
+remain out of scope.
+
+- Vendored WebRTC pinned to main `f08981a2` (2026-12-01), replacing the
+  previous partial snapshot; the remaining upstream deltas are synced and the
+  MSVC AVX2 lane-access patch is recorded under `cpp/patches/`.
+- The two-band QMF used by AEC3 at 32 kHz is now the real WebRTC float
+  `WebRtcSpl_AnalysisQMF`/`SynthesisQMF`; the previous shim was a simple
+  even/odd deinterleave and did not implement the all-pass QMF. (At 16 kHz
+  `AudioBuffer` uses a single band; at 48 kHz it uses the three-band filter
+  bank.) A new 32 kHz internal test covers the QMF path; the public Rust
+  wrapper still accepts 16/48 kHz only.
+- The real `PushResampler` / `PushSincResampler` / `SincResampler` replace the
+  copy/zero-fill shim, together with the upstream aligned-malloc helper.
+- **Full AGC2:** the upstream `GainController2` with input volume controller,
+  adaptive digital gain, saturation protector, clipping predictor, speech
+  level estimator, RNN VAD, PFFFT, and the rnnoise weights. New safe `Agc2` /
+  `Agc2Config` / `Agc2Error` Rust API over a new `fswtch_agc2_full_*` C ABI.
+  The existing `GainController2` fixed-gain + limiter stage type is unchanged.
+  AGC2 tuning is validated before it reaches the DSP: non-finite values are
+  rejected (a NaN gain would otherwise reach the float -> int16 conversion),
+  as are out-of-range input-volume settings and channel counts outside 1-2.
+- `mod_apm` now runs the full `Agc2` in the media path (input-volume controller,
+  adaptive digital gain, RNN VAD); its smoke keeps the default AGC2 config so
+  the ERLE gate stays gain-neutral.
+- WebRTC `LICENSE` / `PATENTS` / `AUTHORS`, `VENDORED_PIN`,
+  `THIRD_PARTY_LICENSES.md`, and a third-party README are included.
+- Existing stage APIs and C ABIs are unchanged.
+- CI gains an Ubuntu `fswtch-rs-apm` lib-test job and a 10 MB crate-size gate.
+- APM test suite: 38 tests (27 AEC3/NS/HPF/QMF + 11 full-AGC2 tests). The
+  `fswtch-rs-apm-sys` package is 344 files / 364 KiB compressed.
+
+Not in this alpha (tracked for the next release):
+
+- No unified `webrtc::AudioProcessing` runtime, AGC1, AECM, GMM VAD, or RER.
+- `EchoCanceller3` still accepts 16/48 kHz only; the real 32 kHz two-band QMF
+  path is covered by an internal test. 16 kHz remains the primary deployment
+  rate.
+
 ## 0.12.1
 
 - VAD fixes found by review:

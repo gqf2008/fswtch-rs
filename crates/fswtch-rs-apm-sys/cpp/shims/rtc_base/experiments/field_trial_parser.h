@@ -1,5 +1,16 @@
 // fswtch-apm shim: minimal reimplementation of rtc_base/experiments/field_trial_parser.h
 //
+// Vendoring decision (Phase 1): the real upstream header was evaluated and
+// deliberately NOT vendored. It is declaration-only, so it would also require
+// compiling rtc_base/experiments/field_trial_parser.cc (the
+// FieldTrialParameterInterface ctor/dtor, ParseFieldTrial, and the
+// ParseTypedParameter specializations) plus more of rtc_base/absl (string
+// utilities, type_traits/safe_compare). The only consumer in this closure is
+// EchoCanceller3Config::AdjustConfig via FieldTrialsView: in this build every
+// Lookup() returns "" (no field trials), so the parser only has to preserve
+// the defaults. This header-only shim does that and avoids pulling in that
+// subtree.
+//
 // AEC3's AdjustConfig uses `FieldTrialParameter<double>("", default)` /
 // `FieldTrialParameter<int>("key", default)` then `ParseFieldTrial({&p}, str)`
 // then `p.Get()`. With the (shim) FieldTrialsView returning "" for every
@@ -99,6 +110,33 @@ class FieldTrialParameterInterface {
   bool used_ = false;
 };
 
+// Boolean flag parameter: a bare key (no `:value`) parses as true; `key:true`
+// / `key:false` honour the explicit value. Mirrors upstream FieldTrialFlag.
+class FieldTrialFlag : public FieldTrialParameterInterface {
+ public:
+  explicit FieldTrialFlag(absl::string_view key)
+      : FieldTrialFlag(key, false) {}
+  FieldTrialFlag(absl::string_view key, bool default_value)
+      : FieldTrialParameterInterface(key), value_(default_value) {}
+
+  bool Get() const { return value_; }
+  explicit operator bool() const { return value_; }
+
+  bool Parse(std::optional<std::string> str_value) override {
+    if (str_value) {
+      std::optional<bool> parsed = ParseTypedParameter<bool>(*str_value);
+      if (!parsed) return false;
+      value_ = *parsed;
+    } else {
+      value_ = true;
+    }
+    return true;
+  }
+
+ private:
+  bool value_;
+};
+
 template <typename T>
 class FieldTrialParameter : public FieldTrialParameterInterface {
  public:
@@ -144,11 +182,13 @@ inline void ParseFieldTrial(
     size_t colon = segment.find(':');
     std::string key =
         (colon == std::string::npos) ? segment : segment.substr(0, colon);
-    std::string value =
-        (colon == std::string::npos) ? std::string() : segment.substr(colon + 1);
+    std::optional<std::string> value =
+        (colon == std::string::npos)
+            ? std::nullopt
+            : std::optional<std::string>(segment.substr(colon + 1));
     for (FieldTrialParameterInterface* field : fields) {
       if (field->Key() == key) {
-        field->Parse(std::optional<std::string>(value));
+        field->Parse(value);
         field->MarkAsUsed();
       }
     }

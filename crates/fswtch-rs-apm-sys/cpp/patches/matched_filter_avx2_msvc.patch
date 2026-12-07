@@ -1,0 +1,45 @@
+--- a/cpp/modules/audio_processing/aec3/matched_filter_avx2.cc
++++ b/cpp/modules/audio_processing/aec3/matched_filter_avx2.cc
+@@ -82,14 +82,21 @@
+       s_inst_256_8 = _mm256_mul_ps(h_k_8, x_k_8);
+       s_inst_hadd_256 = _mm256_hadd_ps(s_inst_256, s_inst_256_8);
+       s_inst_hadd_256 = _mm256_hadd_ps(s_inst_hadd_256, s_inst_hadd_256);
+-      s_acum += s_inst_hadd_256[0];
+-      e_128[0] = s_acum - y[i];
+-      s_acum += s_inst_hadd_256[4];
+-      e_128[1] = s_acum - y[i];
+-      s_acum += s_inst_hadd_256[1];
+-      e_128[2] = s_acum - y[i];
+-      s_acum += s_inst_hadd_256[5];
+-      e_128[3] = s_acum - y[i];
++      // fswtch-rs MSVC port: cl.exe has no `operator[]` on __m256 (upstream builds
++      // Windows with clang-cl, which allows the GNU subscript). Read the lanes
++      // through a float pointer, the same idiom as the x2_sum_128 read below.
++      const float* s_hadd = reinterpret_cast<const float*>(&s_inst_hadd_256);
++      // Accumulate into scalars, then assemble e_128 with _mm_setr_ps — cl.exe has
++      // no `operator[]` write on __m128 either, so the lanes are built here.
++      s_acum += s_hadd[0];
++      const float e0 = s_acum - y[i];
++      s_acum += s_hadd[4];
++      const float e1 = s_acum - y[i];
++      s_acum += s_hadd[1];
++      const float e2 = s_acum - y[i];
++      s_acum += s_hadd[5];
++      const float e3 = s_acum - y[i];
++      e_128 = _mm_setr_ps(e0, e1, e2, e3);
+ 
+       __m128 acum_error = _mm_loadu_ps(a_p);
+       acum_error = _mm_fmadd_ps(e_128, e_128, acum_error);
+@@ -210,8 +217,10 @@
+     x2_sum_256 = _mm256_add_ps(x2_sum_256, x2_sum_256_8);
+     s_256 = _mm256_add_ps(s_256, s_256_8);
+     __m128 sum = hsum_ab(x2_sum_256, s_256);
+-    x2_sum += sum[0];
+-    s += sum[1];
++    // fswtch-rs MSVC port: no `operator[]` on __m128 under cl.exe; read via float*.
++    const float* sum_f = reinterpret_cast<const float*>(&sum);
++    x2_sum += sum_f[0];
++    s += sum_f[1];
+ 
+     // Compute the matched filter error.
+     float e = y[i] - s;

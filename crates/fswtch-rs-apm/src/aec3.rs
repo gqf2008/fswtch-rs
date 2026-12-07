@@ -169,8 +169,9 @@ impl EchoCanceller3 {
     /// Creates a canceller with the default AEC3 config (neural estimator disabled) —
     /// equivalent to [`EchoCanceller3::with_config`]`(&Config::default(), …)`.
     ///
-    /// `sample_rate_hz` must be 16000 or 48000 (16 kHz recommended; 32 kHz needs the QMF shim,
-    /// not yet wired). **8 kHz is NOT supported** — WebRTC's `NumBandsForRate(8000) = 0` and
+    /// `sample_rate_hz` must be 16000 or 48000 (16 kHz recommended). 32 kHz is supported by
+    /// the underlying C++ (via the real 2-band QMF) but this wrapper currently exposes only
+    /// 16/48 kHz. **8 kHz is NOT supported** — WebRTC's `NumBandsForRate(8000) = 0` and
     /// `ValidFullBandRate(8000) = false`, so the AEC3 would construct with zero internal bands
     /// and crash on the first `analyze_render`/`process_capture` call (the `RTC_DCHECK`s that
     /// would catch this are compiled out in Release). Returns [`Aec3Error::InvalidArg`] on bad
@@ -389,7 +390,8 @@ mod tests {
             EchoCanceller3::new(RATE, 0, CH).unwrap_err(),
             Aec3Error::InvalidArg
         );
-        // 32 kHz needs the QMF shim (not wired) — must be rejected, not silently misbehave.
+        // 32 kHz is valid for the C++ (real QMF) but the safe wrapper deliberately restricts
+        // callers to 16/48 kHz; it must reject it, not silently misbehave.
         assert_eq!(
             EchoCanceller3::new(32_000, CH, CH).unwrap_err(),
             Aec3Error::InvalidArg
@@ -493,6 +495,82 @@ mod tests {
         assert!(
             erle_db > 15.0,
             "AEC3 did not suppress the echo: ERLE = {erle_db:.1} dB \
+             (in_energy={in_energy:.0}, out_energy={out_energy:.0})"
+        );
+    }
+
+    /// Exercises the **2-band QMF** path directly. `AudioBuffer` selects
+    /// `NumBandsFromFramesPerChannel`: 160 frames/channel (16 kHz) is single-band and never
+    /// touches the QMF; 320 frames/channel (32 kHz) is the 2-band path that calls the real
+    /// `WebRtcSpl_AnalysisQMF` / `WebRtcSpl_SynthesisQMF` (`common_audio/signal_processing/
+    /// splitting_filter.c`). The safe wrapper intentionally restricts `EchoCanceller3::new` to
+    /// 16/48 kHz, so this test drives the C ABI directly (test-only; no public API is added) to
+    /// prove the vendored QMF both links and behaves: output must stay finite and the echo must
+    /// be suppressed (ERLE) with a delayed copy of the render as capture.
+    #[test]
+    fn qmf_two_band_path_cancels_echo_at_32khz() {
+        // RAII guard: `fswtch_aec3_destroy` runs even if an assertion panics.
+        struct RawAec(*mut crate::sys::fswtch_aec3_t);
+        impl Drop for RawAec {
+            fn drop(&mut self) {
+                // SAFETY: `self.0` is the handle returned by `fswtch_aec3_create` below and is
+                // owned exclusively by this guard; it is destroyed exactly once here.
+                unsafe { crate::sys::fswtch_aec3_destroy(self.0) };
+            }
+        }
+
+        const RATE: i32 = 32_000; // 320 frames/channel -> 2 bands -> QMF
+        const FRAME: usize = (RATE / 100) as usize;
+        const N_FRAMES: usize = 300; // 3 s
+        const WARMUP: usize = 150; // 1.5 s for filter convergence
+        const ECHO_DELAY: usize = 128; // 4 ms at 32 kHz
+
+        // SAFETY: null config selects the WebRTC defaults; the remaining args are valid.
+        let raw = unsafe { crate::sys::fswtch_aec3_create(std::ptr::null(), RATE, 1, 1) };
+        assert!(!raw.is_null(), "32 kHz AEC3 create failed");
+        let aec = RawAec(raw);
+
+        let mut lcg = 1u32;
+        let mut render = vec![0i16; N_FRAMES * FRAME];
+        for s in render.iter_mut() {
+            lcg = lcg.wrapping_mul(1664525).wrapping_add(1013904223);
+            *s = (((lcg >> 16) as i32 % 8000) - 4000) as i16;
+        }
+        let mut capture = vec![0i16; N_FRAMES * FRAME];
+        capture[ECHO_DELAY..].copy_from_slice(&render[..render.len() - ECHO_DELAY]);
+
+        let mut in_energy = 0.0_f64;
+        let mut out_energy = 0.0_f64;
+        for f in 0..N_FRAMES {
+            let r = &render[f * FRAME..(f + 1) * FRAME];
+            let c = &mut capture[f * FRAME..(f + 1) * FRAME];
+            // SAFETY: `aec.0` is live; `r` holds exactly FRAME interleaved samples (1 channel).
+            let st = unsafe { crate::sys::fswtch_aec3_analyze_render(aec.0, r.as_ptr(), 1) };
+            assert_eq!(st, 0, "analyze_render failed: {st}");
+            if f >= WARMUP {
+                for &s in c.iter() {
+                    in_energy += (s as f64) * (s as f64);
+                }
+            }
+            // SAFETY: `aec.0` is live; `c` is a unique, exactly-FRAME-sample buffer (1 channel).
+            let st =
+                unsafe { crate::sys::fswtch_aec3_process_capture(aec.0, c.as_mut_ptr(), 1, 0) };
+            assert_eq!(st, 0, "process_capture failed: {st}");
+            if f >= WARMUP {
+                for &s in c.iter() {
+                    out_energy += (s as f64) * (s as f64);
+                }
+            }
+        }
+        assert!(
+            in_energy.is_finite() && out_energy.is_finite(),
+            "QMF path produced non-finite energy (in={in_energy}, out={out_energy})"
+        );
+        let erle_db = 10.0 * (in_energy / out_energy.max(1e-12)).log10();
+        eprintln!("32 kHz 2-band QMF ERLE = {erle_db:.1} dB");
+        assert!(
+            erle_db > 10.0,
+            "real QMF path did not cancel the echo: ERLE = {erle_db:.1} dB \
              (in_energy={in_energy:.0}, out_energy={out_energy:.0})"
         );
     }

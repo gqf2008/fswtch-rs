@@ -25,7 +25,7 @@ unwind across the FFI boundary into FreeSWITCH, and `fswtch_rs::sys` is kept
 | [`fswtch-rs`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs) | High-level safe wrappers: session, channel, events, media bug, codec/timer, resample, VAD, jitter buffer, RTP/ACL/NAT, SQLite, regex, XML, scheduler, logging, … |
 | [`fswtch-rs-sys`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-sys) | Raw FreeSWITCH ABI via bindgen (`links = "freeswitch"`). |
 | [`fswtch-rs-src`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-src) | Packaged FreeSWITCH headers for the default bundled build. |
-| [`fswtch-rs-apm`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-apm) | Safe wrappers over vendored WebRTC audio-processing C++ (AEC3 / HPF / NS / AGC2). |
+| [`fswtch-rs-apm`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-apm) | Safe wrappers over vendored WebRTC audio-processing C++ (AEC3 / HPF / NS / full AGC2). |
 | [`fswtch-rs-apm-sys`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-apm-sys) | Raw bindings to the vendored WebRTC audio-processing C++. |
 | [`fswtch-rs-vad`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-vad) | Standalone FireRedVAD streaming VAD inference (candle, CPU); no FreeSWITCH symbols. |
 | [`fswtch-rs-rt`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-rt) | Process-shared tokio runtime (`dylib`) shared by deployable modules. |
