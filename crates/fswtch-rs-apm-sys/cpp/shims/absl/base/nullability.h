@@ -13,6 +13,7 @@
 // the lowercase annotation macros (used as `absl_nonnull std::unique_ptr<...>`
 // return-type prefixes in echo_control.h) expand to nothing.
 #define ABSL_ATTRIBUTE_LIFETIME_BOUND
+#define ABSL_NULLABILITY_COMPATIBLE
 #define ABSL_NULLABLE
 #define ABSL_NONNULL
 #define absl_nullable

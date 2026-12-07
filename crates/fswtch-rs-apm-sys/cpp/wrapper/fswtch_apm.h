@@ -6,6 +6,7 @@
 
 #include "aec3_c_api.h"
 #include "agc2_c_api.h"
+#include "agc2_full_c_api.h"
 #include "hpf_c_api.h"
 #include "ns_c_api.h"
 

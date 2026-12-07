@@ -38,6 +38,7 @@ class StringBuilder {
 
   const std::string& str() const { return str_; }
   std::string MoveResult() { return std::move(str_); }
+  std::string Release() { return std::move(str_); }
   absl::string_view str_view() const { return str_; }
 
   void Clear() { str_.clear(); }

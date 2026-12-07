@@ -99,6 +99,33 @@ class FieldTrialParameterInterface {
   bool used_ = false;
 };
 
+// Boolean flag parameter: a bare key (no `:value`) parses as true; `key:true`
+// / `key:false` honour the explicit value. Mirrors upstream FieldTrialFlag.
+class FieldTrialFlag : public FieldTrialParameterInterface {
+ public:
+  explicit FieldTrialFlag(absl::string_view key)
+      : FieldTrialFlag(key, false) {}
+  FieldTrialFlag(absl::string_view key, bool default_value)
+      : FieldTrialParameterInterface(key), value_(default_value) {}
+
+  bool Get() const { return value_; }
+  explicit operator bool() const { return value_; }
+
+  bool Parse(std::optional<std::string> str_value) override {
+    if (str_value) {
+      std::optional<bool> parsed = ParseTypedParameter<bool>(*str_value);
+      if (!parsed) return false;
+      value_ = *parsed;
+    } else {
+      value_ = true;
+    }
+    return true;
+  }
+
+ private:
+  bool value_;
+};
+
 template <typename T>
 class FieldTrialParameter : public FieldTrialParameterInterface {
  public:
@@ -144,11 +171,13 @@ inline void ParseFieldTrial(
     size_t colon = segment.find(':');
     std::string key =
         (colon == std::string::npos) ? segment : segment.substr(0, colon);
-    std::string value =
-        (colon == std::string::npos) ? std::string() : segment.substr(colon + 1);
+    std::optional<std::string> value =
+        (colon == std::string::npos)
+            ? std::nullopt
+            : std::optional<std::string>(segment.substr(colon + 1));
     for (FieldTrialParameterInterface* field : fields) {
       if (field->Key() == key) {
-        field->Parse(std::optional<std::string>(value));
+        field->Parse(value);
         field->MarkAsUsed();
       }
     }
