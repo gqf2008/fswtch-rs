@@ -16,6 +16,10 @@ checking the port + future maintainers tracing the build decisions.
 - Remaining shims are limited to the non-DSP utility layer (`absl` std mappings, `rtc_base`
   checks/logging, no-op metrics, the minimal `Environment`, and two header-only forward
   declarations). Real Abseil, Perfetto, and the `webrtc::AudioProcessing` runtime are not built.
+- Two local deviations from the pin are recorded under `cpp/patches/`:
+  `matched_filter_avx2.cc` (MSVC has no `operator[]` on vector types) and
+  `api/audio/audio_view.h` (libstdc++ needs an explicit `<cstring>` for `memcpy`).
+  Re-apply both after every WebRTC re-vendor.
 - The sections below describe the earlier AEC3-only snapshot; keep them as history, but the
   "Functional stubs" and "scalar only" notes no longer apply.
 
