@@ -105,6 +105,10 @@ cargo publish -p fswtch-rs-rt
 
 Before publishing, run the focused Rust checks.
 
+Tag pushes (`v*`) run `.github/workflows/release.yml`, which verifies that the
+tag matches the workspace version and publishes the seven crates in dependency
+order. The workflow requires a `CARGO_REGISTRY_TOKEN` repository secret.
+
 Downstream crates cannot be `cargo package`-verified until their `0.11.x`
 dependencies are live on crates.io. To pre-verify locally, patch the workspace
 crate into the registry lookup:

@@ -22,13 +22,13 @@ unwind across the FFI boundary into FreeSWITCH, and `fswtch_rs::sys` is kept
 
 | Crate | Role |
 | --- | --- |
-| [`fswtch-rs`](crates/fswtch-rs) | High-level safe wrappers: session, channel, events, media bug, codec/timer, resample, VAD, jitter buffer, RTP/ACL/NAT, SQLite, regex, XML, scheduler, logging, … |
-| [`fswtch-rs-sys`](crates/fswtch-rs-sys) | Raw FreeSWITCH ABI via bindgen (`links = "freeswitch"`). |
-| [`fswtch-rs-src`](crates/fswtch-rs-src) | Packaged FreeSWITCH headers for the default bundled build. |
-| [`fswtch-rs-apm`](crates/fswtch-rs-apm) | Safe wrappers over vendored WebRTC audio-processing C++ (AEC3 / HPF / NS / AGC2). |
-| [`fswtch-rs-apm-sys`](crates/fswtch-rs-apm-sys) | Raw bindings to the vendored WebRTC audio-processing C++. |
-| [`fswtch-rs-vad`](crates/fswtch-rs-vad) | Standalone FireRedVAD streaming VAD inference (candle, CPU); no FreeSWITCH symbols. |
-| [`fswtch-rs-rt`](crates/fswtch-rs-rt) | Process-shared tokio runtime (`dylib`) shared by deployable modules. |
+| [`fswtch-rs`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs) | High-level safe wrappers: session, channel, events, media bug, codec/timer, resample, VAD, jitter buffer, RTP/ACL/NAT, SQLite, regex, XML, scheduler, logging, … |
+| [`fswtch-rs-sys`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-sys) | Raw FreeSWITCH ABI via bindgen (`links = "freeswitch"`). |
+| [`fswtch-rs-src`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-src) | Packaged FreeSWITCH headers for the default bundled build. |
+| [`fswtch-rs-apm`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-apm) | Safe wrappers over vendored WebRTC audio-processing C++ (AEC3 / HPF / NS / AGC2). |
+| [`fswtch-rs-apm-sys`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-apm-sys) | Raw bindings to the vendored WebRTC audio-processing C++. |
+| [`fswtch-rs-vad`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-vad) | Standalone FireRedVAD streaming VAD inference (candle, CPU); no FreeSWITCH symbols. |
+| [`fswtch-rs-rt`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-rt) | Process-shared tokio runtime (`dylib`) shared by deployable modules. |
 
 **Deployable modules** — cdylib endpoint interfaces built on `fswtch-rs` live
 **downstream** (e.g. the `vox-seat` repo), not in this workspace. The
@@ -55,7 +55,7 @@ Invariants enforced by construction:
 
 ## Quick start
 
-A minimal module (compile-checked source: [`mod_hello.rs`](crates/fswtch-rs/examples/mod_hello.rs)):
+A minimal module (compile-checked source: [`mod_hello.rs`](https://github.com/gqf2008/fswtch-rs/blob/master/crates/fswtch-rs/examples/mod_hello.rs)):
 
 ```rust
 fswtch_rs::module_exports! {
@@ -138,14 +138,14 @@ mismatched names fail to load with "no symbol found".
 `crates/fswtch-rs/examples/` ships two dozen compile-checked module examples —
 API/app/chat callbacks, media bugs, inbound/outbound events, endpoint I/O,
 SQLite, RTP, ACL, scheduling, VAD, and more. They double as runnable reference
-patterns. Start with [`mod_hello.rs`](crates/fswtch-rs/examples/mod_hello.rs) and
-[`mod_api_suite.rs`](crates/fswtch-rs/examples/mod_api_suite.rs).
+patterns. Start with [`mod_hello.rs`](https://github.com/gqf2008/fswtch-rs/blob/master/crates/fswtch-rs/examples/mod_hello.rs) and
+[`mod_api_suite.rs`](https://github.com/gqf2008/fswtch-rs/blob/master/crates/fswtch-rs/examples/mod_api_suite.rs).
 
 ## Further docs
 
-- [`CLAUDE.md`](CLAUDE.md) / [`AGENTS.md`](AGENTS.md) — workspace layout, build/test mechanics, and the cross-cutting architecture (FFI layering, panic isolation, endpoint I/O model, `Send` requirements).
+- [`CLAUDE.md`](https://github.com/gqf2008/fswtch-rs/blob/master/CLAUDE.md) / [`AGENTS.md`](https://github.com/gqf2008/fswtch-rs/blob/master/AGENTS.md) — workspace layout, build/test mechanics, and the cross-cutting architecture (FFI layering, panic isolation, endpoint I/O model, `Send` requirements).
 - Per-module rustdoc — `cargo doc -p fswtch-rs --open` for the full safe-wrapper API surface.
 
 ## License
 
-MIT (see [`LICENSE`](LICENSE)).
+MIT (see [`LICENSE`](https://github.com/gqf2008/fswtch-rs/blob/master/LICENSE)).

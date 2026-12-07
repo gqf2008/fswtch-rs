@@ -52,3 +52,65 @@ jobs:
       # flagged as redundant on this ABI.
       - name: clippy
         run: cargo clippy --workspace --all-targets
+
+  test:
+    name: macos — workspace lib tests
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # macOS only: the test binary leaves FreeSWITCH `switch_*` symbols
+      # undefined and relies on lazy binding, which Linux's linker rejects. The
+      # FFI-backed tests themselves stay gated behind the `live_fs` feature.
+      - name: test
+        run: cargo test --workspace --lib
+
+  msrv:
+    name: MSRV 1.88 — fswtch-rs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@1.88.0
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install libclang
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev clang
+
+      - name: check
+        run: cargo check -p fswtch-rs --lib --locked
+
+  package:
+    name: package contents
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install libclang / cmake
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev clang cmake
+
+      # Downstream packages cannot resolve their unpublished workspace deps, so
+      # patch them onto the local paths. `--list` catches include/exclude drift.
+      - name: package --list
+        run: |
+          set -euxo pipefail
+          cargo package --list -p fswtch-rs-src
+          cargo package --list -p fswtch-rs-sys \
+            --config 'patch.crates-io.fswtch-rs-src.path="crates/fswtch-rs-src"'
+          cargo package --list -p fswtch-rs \
+            --config 'patch.crates-io.fswtch-rs-sys.path="crates/fswtch-rs-sys"'
+          cargo package --list -p fswtch-rs-apm-sys
+          cargo package --list -p fswtch-rs-apm \
+            --config 'patch.crates-io.fswtch-rs-apm-sys.path="crates/fswtch-rs-apm-sys"' \
+            --config 'patch.crates-io.fswtch-rs.path="crates/fswtch-rs"'
+          cargo package --list -p fswtch-rs-vad
+          cargo package --list -p fswtch-rs-rt

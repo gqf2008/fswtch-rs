@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
-description.workspace = true
+description = "Safe Rust wrappers over the vendored WebRTC audio-processing C++ (AEC3 / HPF / NS / AGC2)"
 readme.workspace = true
 repository.workspace = true
 

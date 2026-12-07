@@ -71,6 +71,9 @@ pub fn start() -> io::Result<()> {
 /// Unregister one user. Shuts the runtime down with a bounded
 /// `shutdown_timeout` only when the **last** user stops; otherwise it is a
 /// no-op that keeps the runtime alive for the remaining modules.
+// `try_update` (the 1.99 rename of `fetch_update`) would raise this crate's
+// effective MSRV; keep the deprecated name until the workspace MSRV moves.
+#[allow(deprecated)]
 pub fn stop() {
     // Decrement and decide under the same lock start() mutates, so a concurrent start() cannot
     // slip between the refcount check and the take() (see start()).
