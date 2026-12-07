@@ -4,8 +4,9 @@ All notable changes to this workspace.
 
 ## 0.13.0-alpha.1
 
-Pre-release of the narrowed WebRTC APM port (AEC3 + NS + AGC2 + HPF). This
-alpha ships the AEC3/NS foundation and does not claim AGC2 completeness.
+Pre-release of the narrowed WebRTC APM port: AEC3, NS, full AGC2, and HPF.
+The unified `webrtc::AudioProcessing` runtime, AGC1, AECM, GMM VAD, and RER
+remain out of scope.
 
 - Vendored WebRTC pinned to main `f08981a2` (2026-12-01), replacing the
   previous partial snapshot; the remaining upstream deltas are synced and the
