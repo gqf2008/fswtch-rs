@@ -46,6 +46,11 @@ inline void HistogramAdd(Histogram* /*histogram_pointer*/, int /*sample*/) {}
 #define RTC_HISTOGRAM_COUNTS(name, sample, min, max, bucket_count) \
   RTC_HISTOGRAM_COUNTS_LINEAR(name, sample, min, max, bucket_count)
 
+// Exact-power bucket variant used by the AEC3 neural residual echo estimator
+// telemetry path (mainline WebRTC). No-op in this embedded build.
+#define RTC_HISTOGRAM_COUNTS_1000(name, sample) \
+  RTC_HISTOGRAM_COUNTS_LINEAR(name, sample, 0, 1000, 50)
+
 #define RTC_HISTOGRAM_ENUMERATION(name, sample, boundary) \
   do {                                                    \
     (void)(name);                                         \

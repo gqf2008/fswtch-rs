@@ -1,0 +1,17 @@
+WebRTC source:       https://webrtc.googlesource.com/src
+WebRTC revision:     f08981a244cd587d22ca7b465539596a6c20afdf
+WebRTC commit date:  2026-12-01
+Chromium revision:   c98c507bf3cd60f6efe8291e03bbb1ccf5b11fdd  (2026-12-04)
+Third-party pins:
+  pffft:    chromium/src third_party/pffft at the Chromium revision above
+  rnnoise:  chromium/src third_party/rnnoise at the Chromium revision above
+
+Bundled subset: AEC3, NS (noise suppressor), AGC2 (full), HPF, and only the
+common_audio / rtc_base / api / system_wrappers pieces those modules need.
+No webrtc::AudioProcessing runtime is built.
+
+Local patch:
+  patches/matched_filter_avx2_msvc.patch
+    Replaces GNU vector subscripts on __m256/__m128 with float-pointer lane
+    access so MSVC cl.exe accepts the file (upstream builds Windows with
+    clang-cl). Re-apply after every WebRTC re-vendor.
