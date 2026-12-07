@@ -119,7 +119,7 @@ if let Some(volume) = agc.recommended_input_volume() {
 ```
 
 - Frames are interleaved `i16`, exactly `sample_rate_hz / 100` samples per channel (10 ms).
-- Rates: 16/32/48 kHz; channels >= 1. `Agc2` is `!Send` / `!Sync`; serialize calls per handle.
+- Rates: 16/32/48 kHz; 1 or 2 channels. `Agc2` is `!Send` / `!Sync`; serialize calls per handle.
 - `recommended_input_volume()` returns `Some` after processing when the input-volume controller
   is enabled and has produced a recommendation.
 - `set_fixed_gain_db` and `set_capture_output_used` update runtime state without recreating the

@@ -29,7 +29,7 @@ enum {
  * only when `enable_digital_adaptive` is set. */
 typedef struct fswtch_agc2_full_config {
   int32_t sample_rate_hz; /* 16000, 32000 or 48000                        */
-  int32_t num_channels;   /* >= 1                                         */
+  int32_t num_channels;   /* 1 or 2                                       */
 
   /* Input volume controller. */
   int32_t enable_input_volume_controller;
@@ -58,7 +58,8 @@ typedef struct fswtch_agc2_full_config {
 } fswtch_agc2_full_config_t;
 
 /* Fills `config` with upstream default tuning for the given rate/channels.
- * Returns FSWTCH_AGC2_FULL_OK, or an error for a null pointer / bad rate. */
+ * Returns FSWTCH_AGC2_FULL_OK, or an error for a null pointer / bad rate or
+ * channel count (only 1 or 2 channels are supported). */
 int32_t fswtch_agc2_full_config_default(fswtch_agc2_full_config_t* config,
                                         int32_t sample_rate_hz,
                                         int32_t num_channels);
@@ -72,8 +73,9 @@ fswtch_agc2_full_t* fswtch_agc2_full_create(
 void fswtch_agc2_full_destroy(fswtch_agc2_full_t* handle);
 
 /* Copies one interleaved 10 ms int16 frame into the internal AudioBuffer and
- * runs GainController2::Analyze. `frames` is the number of samples per channel
- * and must equal sample_rate_hz / 100. `applied_input_volume` is in [0, 255];
+ * runs GainController2::Analyze. `interleaved` must hold
+ * `frames * num_channels` samples. `frames` is the number of samples per
+ * channel and must equal sample_rate_hz / 100. `applied_input_volume` is in [0, 255];
  * pass 0 when unknown. Call this before `fswtch_agc2_full_process` for the same
  * frame to enable clipping prediction / input-volume analysis. */
 int32_t fswtch_agc2_full_analyze(fswtch_agc2_full_t* handle,
@@ -81,9 +83,9 @@ int32_t fswtch_agc2_full_analyze(fswtch_agc2_full_t* handle,
                                  const int16_t* interleaved,
                                  size_t frames);
 
-/* Copies `interleaved` into the internal AudioBuffer, runs
- * GainController2::Process (adaptive digital + fixed gain + limiter) and
- * writes the result back in place. `input_volume_changed` != 0 signals that the
+/* Copies `interleaved` (`frames * num_channels` samples) into the internal
+ * AudioBuffer, runs GainController2::Process (adaptive digital + fixed gain +
+ * limiter) and writes the result back in place. `input_volume_changed` != 0 signals that the
  * caller changed the input volume since the previous frame. */
 int32_t fswtch_agc2_full_process(fswtch_agc2_full_t* handle,
                                  int32_t input_volume_changed,

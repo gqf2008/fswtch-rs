@@ -24,11 +24,14 @@ remain out of scope.
   level estimator, RNN VAD, PFFFT, and the rnnoise weights. New safe `Agc2` /
   `Agc2Config` / `Agc2Error` Rust API over a new `fswtch_agc2_full_*` C ABI.
   The existing `GainController2` fixed-gain + limiter stage type is unchanged.
+  AGC2 tuning is validated before it reaches the DSP: non-finite values are
+  rejected (a NaN gain would otherwise reach the float -> int16 conversion),
+  as are out-of-range input-volume settings and channel counts outside 1-2.
 - WebRTC `LICENSE` / `PATENTS` / `AUTHORS`, `VENDORED_PIN`,
   `THIRD_PARTY_LICENSES.md`, and a third-party README are included.
 - Existing stage APIs and C ABIs are unchanged.
 - CI gains an Ubuntu `fswtch-rs-apm` lib-test job and a 10 MB crate-size gate.
-- APM test suite: 36 tests (27 AEC3/NS/HPF/QMF + 9 full-AGC2 tests). The
+- APM test suite: 38 tests (27 AEC3/NS/HPF/QMF + 11 full-AGC2 tests). The
   `fswtch-rs-apm-sys` package is 343 files / 363 KiB compressed.
 
 Not in this alpha (tracked for the next release):

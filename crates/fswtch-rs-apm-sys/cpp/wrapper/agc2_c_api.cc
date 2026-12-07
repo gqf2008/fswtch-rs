@@ -1,6 +1,6 @@
 #include "agc2_c_api.h"
 
-#include "api/audio/audio_processing.h"  // StreamConfig (minimal shim)
+#include "api/audio/audio_processing.h"  // StreamConfig (real vendored header)
 #include "common_audio/include/audio_util.h"  // DbToRatio
 #include "modules/audio_processing/agc2/gain_applier.h"
 #include "modules/audio_processing/agc2/limiter.h"
@@ -11,20 +11,13 @@ namespace {
 
 // One AGC2 fixed-gain + limiter chain plus a reusable AudioBuffer/StreamConfig.
 //
-// This is the exact scalar path GainController2::Process runs when adaptive
+// This is the same scalar path GainController2::Process runs when adaptive
 // digital and input-volume control are both disabled:
 //   fixed_gain_applier_.ApplyGain(float_frame);   // the fixed digital gain
 //   limiter_.Process(float_frame);                // the hard limiter
-// (see modules/audio_processing/gain_controller2.cc, Process()). gain_controller2.cc
-// is NOT compiled into this build: its ctor and Process() contain *runtime*
-// if-blocks (not #ifdef) that reference the adaptive classes —
-// SpeechLevelEstimator::Create, AdaptiveDigitalGainController, the RNN-backed
-// VoiceActivityDetectorWrapper, NoiseLevelEstimator, SaturationProtector and
-// InputVolumeController. Excluding those .cc leaves undefined symbols (and the
-// rlib produced by `cargo build -p fswtch-apm-sys` does not link, so the break
-// would surface only in the downstream Rust crate); including them pulls the
-// agc2/rnn_vad neural closure. Calling the two leaf stages directly yields the
-// identical scalar DSP without that dependency.
+// The legacy stage ABI keeps its own leaf chain so its byte behavior stays
+// stable. The full upstream GainController2 (including the adaptive/RNN
+// closure) is compiled separately for agc2_full_c_api.cc.
 //
 // Member declaration order == ctor init order. `limiter_` stores
 // `&data_dumper_`, so `data_dumper_` must be constructed first; `buf_`/`cfg_`

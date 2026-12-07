@@ -662,4 +662,47 @@ mod tests {
         agc.process(false, &mut frame).expect("process stereo");
         assert_eq!(frame.len(), 320);
     }
+
+    #[test]
+    fn rejects_non_finite_tuning() {
+        let cases = [
+            Agc2Config::new(16_000, 1)
+                .unwrap()
+                .fixed_digital_gain_db(f32::NAN),
+            Agc2Config::new(16_000, 1)
+                .unwrap()
+                .adaptive_digital(true)
+                .headroom_db(f32::INFINITY),
+            Agc2Config::new(16_000, 1)
+                .unwrap()
+                .input_volume_controller(true)
+                .clipped_ratio_threshold(f32::NAN),
+        ];
+        for config in cases {
+            assert!(
+                matches!(Agc2::new(&config), Err(Agc2Error::InvalidConfig)),
+                "non-finite tuning was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn processes_at_32k_and_48k() {
+        for rate in [32_000_i32, 48_000] {
+            let frames = rate as usize / 100;
+            let config = Agc2Config::new(rate, 1)
+                .unwrap()
+                .adaptive_digital(true)
+                .initial_gain_db(0.0);
+            let mut agc = Agc2::new(&config).expect("create");
+            let mut energy = 0.0_f64;
+            for f in 0..20 {
+                let mut frame = speech_like_frame(f * frames, 800.0, rate, frames);
+                agc.analyze(0, &frame).expect("analyze");
+                agc.process(false, &mut frame).expect("process");
+                energy += frame.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>();
+            }
+            assert!(energy.is_finite() && energy > 0.0, "rate {rate}");
+        }
+    }
 }

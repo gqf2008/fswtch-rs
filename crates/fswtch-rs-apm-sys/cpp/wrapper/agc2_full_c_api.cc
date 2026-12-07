@@ -1,6 +1,7 @@
 #include "agc2_full_c_api.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -91,25 +92,50 @@ InputVolumeConfig MakeInputVolumeConfig(const fswtch_agc2_full_config_t& c) {
   return config;
 }
 
-// Mirrors GainController2::Validate() so create() can reject bad tuning before
-// the debug-only RTC_DCHECK in the ctor fires.
+// Rejects non-finite tuning before it can reach the DSP: a NaN gain would
+// survive the relational range checks, propagate through the limiter, and make
+// the final float -> int16 conversion undefined behaviour.
+bool AllFinite(const fswtch_agc2_full_config_t& c) {
+  return std::isfinite(c.clipped_ratio_threshold) &&
+         std::isfinite(c.speech_probability_threshold) &&
+         std::isfinite(c.speech_ratio_threshold) &&
+         std::isfinite(c.headroom_db) && std::isfinite(c.max_gain_db) &&
+         std::isfinite(c.initial_gain_db) &&
+         std::isfinite(c.max_gain_change_db_per_second) &&
+         std::isfinite(c.max_output_noise_level_dbfs) &&
+         std::isfinite(c.fixed_digital_gain_db);
+}
+
+// Matches GainController2::Validate() (which checks the adaptive fields
+// unconditionally) plus the input-volume-controller ranges that upstream only
+// enforces with RTC_DCHECK (compiled out in Release).
 bool IsValidConfig(const fswtch_agc2_full_config_t& c) {
+  if (!AllFinite(c)) return false;
   if (c.fixed_digital_gain_db < 0.0f || c.fixed_digital_gain_db >= 50.0f) {
     return false;
   }
-  if (c.enable_digital_adaptive != 0) {
-    if (c.headroom_db < 0.0f || c.max_gain_db <= 0.0f ||
-        c.initial_gain_db < 0.0f || c.max_gain_change_db_per_second <= 0.0f ||
-        c.max_output_noise_level_dbfs > 0.0f) {
-      return false;
-    }
+  if (c.headroom_db < 0.0f || c.max_gain_db <= 0.0f ||
+      c.initial_gain_db < 0.0f ||
+      c.max_gain_change_db_per_second <= 0.0f ||
+      c.max_output_noise_level_dbfs > 0.0f) {
+    return false;
   }
-  if (c.enable_input_volume_controller != 0) {
-    if (c.clipped_level_step <= 0 || c.clipped_level_step > 255 ||
-        c.clipped_ratio_threshold <= 0.0f ||
-        c.clipped_ratio_threshold > 1.0f || c.clipped_wait_frames <= 0) {
-      return false;
-    }
+  if (c.min_input_volume < 0 || c.min_input_volume > 255 ||
+      c.clipped_level_min < 0 || c.clipped_level_min > 255 ||
+      c.clipped_level_step <= 0 || c.clipped_level_step > 255 ||
+      c.clipped_ratio_threshold <= 0.0f ||
+      c.clipped_ratio_threshold >= 1.0f || c.clipped_wait_frames <= 0) {
+    return false;
+  }
+  if (c.speech_probability_threshold < 0.0f ||
+      c.speech_probability_threshold > 1.0f ||
+      c.speech_ratio_threshold < 0.0f || c.speech_ratio_threshold > 1.0f) {
+    return false;
+  }
+  if (c.target_range_min_dbfs > 0 || c.target_range_max_dbfs > 0 ||
+      c.target_range_max_dbfs < c.target_range_min_dbfs ||
+      c.update_input_volume_wait_frames <= 0) {
+    return false;
   }
   return true;
 }
@@ -127,7 +153,8 @@ int32_t fswtch_agc2_full_config_default(fswtch_agc2_full_config_t* config,
                                         int32_t num_channels) {
   if (config == nullptr) return FSWTCH_AGC2_FULL_ERR_NULL;
   if (!IsSupportedRate(sample_rate_hz)) return FSWTCH_AGC2_FULL_ERR_RATE;
-  if (num_channels < 1) return FSWTCH_AGC2_FULL_ERR_CHANNELS;
+  if (num_channels != 1 && num_channels != 2)
+    return FSWTCH_AGC2_FULL_ERR_CHANNELS;
 
   fswtch_agc2_full_config_t c{};
   c.sample_rate_hz = sample_rate_hz;
@@ -163,7 +190,7 @@ fswtch_agc2_full_t* fswtch_agc2_full_create(
     const fswtch_agc2_full_config_t* config) {
   if (config == nullptr) return nullptr;
   if (!IsSupportedRate(config->sample_rate_hz)) return nullptr;
-  if (config->num_channels < 1) return nullptr;
+  if (config->num_channels != 1 && config->num_channels != 2) return nullptr;
   if (!IsValidConfig(*config)) return nullptr;
   try {
     const Agc2Config agc2_config = MakeAgc2Config(*config);
@@ -232,7 +259,8 @@ int32_t fswtch_agc2_full_recommended_input_volume(fswtch_agc2_full_t* handle,
 int32_t fswtch_agc2_full_set_fixed_gain_db(fswtch_agc2_full_t* handle,
                                            float gain_db) {
   if (handle == nullptr) return FSWTCH_AGC2_FULL_ERR_NULL;
-  if (gain_db < 0.0f || gain_db >= 50.0f) return FSWTCH_AGC2_FULL_ERR_CONFIG;
+  if (!std::isfinite(gain_db) || gain_db < 0.0f || gain_db >= 50.0f)
+    return FSWTCH_AGC2_FULL_ERR_CONFIG;
   auto* h = reinterpret_cast<Agc2FullHandle*>(handle);
   try {
     h->gc2_.SetFixedGainDb(gain_db);

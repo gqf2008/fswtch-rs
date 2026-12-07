@@ -133,9 +133,10 @@ set_source_files_properties(common_audio/signal_processing/splitting_filter.c
     PROPERTIES LANGUAGE CXX)
 
 # Include search order: real vendored tree first, shim tree as fallback. Real
-# AEC3/ooura/resampler/signal_processing/helper headers win; the shim tree
-# provides the utility layer (rtc_base/absl/system_wrappers) and the two minimal
-# fan-out roots (api/audio/audio_processing.h, api/environment/environment.h).
+# AEC3/ooura/resampler/signal_processing/helper/audio_processing headers win;
+# the shim tree provides the utility layer (rtc_base/absl/system_wrappers) and
+# the remaining minimal roots (api/environment/environment.h,
+# api/rtp_packet_infos.h, api/task_queue/task_queue_base.h).
 target_include_directories(fswtch_apm PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/shims
