@@ -2,6 +2,19 @@
 
 All notable changes to this workspace.
 
+## 0.13.0
+
+Stable release of the narrowed WebRTC APM port. Same code as the intermediate
+`0.13.0-alpha.1` prerelease (see below), promoted after the final validation pass:
+
+- 16 kHz live FreeSWITCH media-path call through `mod_apm` (loopback bridge +
+  tone): `rate=16000 ch=1`, 286-292 frames processed per call, no crash.
+- The in-process `fswtch_apm_smoke` / `fswtch_aec3_smoke` remain green at
+  16 kHz (ERLE 58.2 dB / 67.2 dB).
+- Scope and exclusions are unchanged from alpha.1: AEC3, NS, full AGC2 with RNN
+  VAD, HPF, real QMF/resampler; no unified `webrtc::AudioProcessing`, AGC1,
+  AECM, GMM VAD, or RER.
+
 ## 0.13.0-alpha.1
 
 Pre-release of the narrowed WebRTC APM port: AEC3, NS, full AGC2, and HPF.

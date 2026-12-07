@@ -16,7 +16,7 @@ bundled = ["dep:fswtch-rs-src"]
 
 [build-dependencies]
 bindgen = { version = "0.72" }
-fswtch-rs-src = { version = "0.13.0-alpha.1", path = "../fswtch-rs-src", optional = true }
+fswtch-rs-src = { version = "0.13.0", path = "../fswtch-rs-src", optional = true }
 pkg-config = "0.3"
 
 [lints]
