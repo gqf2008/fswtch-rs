@@ -32,7 +32,7 @@ remain out of scope.
 - Existing stage APIs and C ABIs are unchanged.
 - CI gains an Ubuntu `fswtch-rs-apm` lib-test job and a 10 MB crate-size gate.
 - APM test suite: 38 tests (27 AEC3/NS/HPF/QMF + 11 full-AGC2 tests). The
-  `fswtch-rs-apm-sys` package is 343 files / 363 KiB compressed.
+  `fswtch-rs-apm-sys` package is 344 files / 364 KiB compressed.
 
 Not in this alpha (tracked for the next release):
 
