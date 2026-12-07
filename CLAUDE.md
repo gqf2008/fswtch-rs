@@ -17,7 +17,7 @@ several files.
 This is a **virtual workspace** — there is no root package. All crates live
 under `crates/`:
 
-- `fswtch-rs` — safe-ish wrapper API + compile-checked examples (MSRV **1.88**).
+- `fswtch-rs` — safe-ish wrapper API + compile-checked examples (MSRV **1.95**).
 - `fswtch-rs-sys` — raw FreeSWITCH ABI via bindgen (`links = "freeswitch"`).
 - `fswtch-rs-src` — packaged FreeSWITCH headers; the `bundled` build reads these.
 - `fswtch-rs-apm` / `fswtch-rs-apm-sys` — safe + raw wrappers over the vendored
@@ -69,7 +69,7 @@ CI (`.github/workflows/ci.yml`) runs `cargo fmt --all --check`,
 `cargo check --workspace --all-targets`, and `cargo clippy --workspace
 --all-targets -- -D warnings` on ubuntu + macos. It also runs a macOS
 `cargo test --workspace --lib` job (the test binary leaves FreeSWITCH symbols
-undefined, which Linux's linker rejects), an MSRV 1.88 `cargo check -p
+undefined, which Linux's linker rejects), an MSRV 1.95 `cargo check -p
 fswtch-rs --lib --locked` job, and a `cargo package --list` job for all seven
 crates. Match that gate before pushing.
 

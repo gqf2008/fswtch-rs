@@ -550,7 +550,7 @@ impl EarshotInner {
         self.stage.extend_from_slice(mono);
         let mut last = self.state;
         while self.stage.len() >= EARSHOT_FRAME {
-            let score = self.detector.predict_i16(&self.stage[..EARSHOT_FRAME]);
+            let score = self.detector.predict(&self.stage[..EARSHOT_FRAME]).as_f32();
             last = self.step(score);
             self.stage.drain(..EARSHOT_FRAME);
         }
@@ -850,7 +850,7 @@ mod tests {
         assert_eq!(VadEngine::default(), VadEngine::FreeSwitch);
     }
 
-    /// Drives the hysteresis directly (no `predict_i16`) so it is deterministic and FreeSWITCH-
+    /// Drives the hysteresis directly (no model call) so it is deterministic and FreeSWITCH-
     /// link-free. Verifies the `NONE* → START_TALKING → TALKING* → STOP_TALKING → NONE*` shape
     /// and that each transition fires at exactly its configured threshold.
     #[cfg(feature = "earshot")]

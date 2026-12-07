@@ -2,6 +2,14 @@
 
 All notable changes to this workspace.
 
+## 0.12.0
+
+- **Breaking:** MSRV raised to Rust 1.95. The default `earshot` feature now
+  depends on earshot 2.0, whose MSRV is 1.95.
+- `VadEngine::Earshot` upgraded to earshot 2.0 (new architecture, 8-bit
+  quantized model, SIMD preprocessor/predictor). The public `Vad` API is
+  unchanged; per-frame scores come from `Score::as_f32()`.
+
 ## 0.11.2
 
 - No public API changes. Internal cleanup: inline test modules moved to file

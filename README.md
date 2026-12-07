@@ -122,7 +122,7 @@ FREESWITCH_INCLUDE_DIR=/usr/include/freeswitch \
 - `earshot` *(default)* — neural VAD engine (`VadEngine::Earshot`).
 - `live_fs` — enables tests that call the live FreeSWITCH C API (needs a real build via `FREESWITCH_LIB_DIR` or pkg-config).
 
-MSRV: **Rust 1.88**.
+MSRV: **Rust 1.95**.
 
 ## Deployable module naming
 

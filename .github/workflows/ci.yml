@@ -70,12 +70,12 @@ jobs:
         run: cargo test --workspace --lib
 
   msrv:
-    name: MSRV 1.88 — fswtch-rs
+    name: MSRV 1.95 — fswtch-rs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@1.88.0
+      - uses: dtolnay/rust-toolchain@1.95.0
 
       - uses: Swatinem/rust-cache@v2
 
