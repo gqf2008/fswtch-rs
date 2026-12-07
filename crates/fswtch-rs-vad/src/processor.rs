@@ -253,6 +253,9 @@ impl VadPostprocessor {
         Ok(segments)
     }
 
+    // `slice_assign` takes a slice of dimension slices; the one-element literal
+    // is the API's shape, not a mistyped range.
+    #[allow(clippy::single_range_in_vec_init)]
     fn smooth_prob(&self, probs: &Tensor) -> Result<Tensor> {
         if self.smooth_window_size <= 1 {
             Ok(probs.clone())

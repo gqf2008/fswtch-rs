@@ -176,18 +176,6 @@ impl Drop for Codec<'_> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn out_rate_is_unused_on_success_path() {
-        // Smoke check that the encode/decode plumbing compiles and the output length conversion is
-        // lossless for plausible frame sizes. No live codec is constructed (that needs a module
-        // load + memory pool), so the FFI is exercised only at runtime.
-        let bytes = 160u32;
-        assert_eq!(bytes as usize, 160);
-    }
-}
-
 // ── codec helpers ──────────────────────────────────────────────────────────
 
 pub(crate) fn codec_reset(codec: *mut crate::sys::switch_codec_t) -> crate::Result<()> {
@@ -226,4 +214,16 @@ pub(crate) fn codec_encode_video(
 pub fn codec_next_id() -> u32 {
     // SAFETY: no args.
     unsafe { crate::sys::switch_core_codec_next_id() }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn out_rate_is_unused_on_success_path() {
+        // Smoke check that the encode/decode plumbing compiles and the output length conversion is
+        // lossless for plausible frame sizes. No live codec is constructed (that needs a module
+        // load + memory pool), so the FFI is exercised only at runtime.
+        let bytes = 160u32;
+        assert_eq!(bytes as usize, 160);
+    }
 }

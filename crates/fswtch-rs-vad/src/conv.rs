@@ -7,6 +7,8 @@ use candle_core::{D, Tensor};
 use candle_nn::{Conv1d, Conv1dConfig, VarBuilder, conv1d, conv1d_no_bias};
 
 /// Builds a `Conv1d` from explicit config fields (aha mirrors PyTorch's conv1d construction).
+// Mirrors the upstream (aha) conv1d builder signature; kept verbatim.
+#[allow(clippy::too_many_arguments)]
 pub fn get_conv1d(
     vb: VarBuilder,
     in_c: usize,

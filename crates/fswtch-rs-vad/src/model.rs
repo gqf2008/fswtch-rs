@@ -194,6 +194,8 @@ struct DFSMN {
 }
 
 impl DFSMN {
+    // Mirrors the upstream (aha/tiny-cpm) DFSMN constructor; kept verbatim.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         vb: VarBuilder,
         d: usize,

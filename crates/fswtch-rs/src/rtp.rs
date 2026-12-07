@@ -500,108 +500,6 @@ impl<'a> RtpPacket<'a> {
     }
 }
 
-#[cfg(all(test, feature = "live_fs"))]
-mod tests {
-    use super::*;
-    use crate::status::switch_bool;
-
-    #[test]
-    fn config_builder_is_chainable() {
-        let cfg = RtpConfig::new()
-            .rx_host("127.0.0.1")
-            .rx_port(0)
-            .tx_host("127.0.0.1")
-            .tx_port(5004)
-            .payload(8)
-            .samples_per_interval(160)
-            .ms_per_packet(20)
-            .timer_name("soft");
-        assert_eq!(cfg.payload, 8);
-        assert_eq!(cfg.tx_port, 5004);
-        assert_eq!(cfg.ms_per_packet, 20);
-        assert_eq!(cfg.timer_name.as_deref(), Some("soft"));
-    }
-
-    #[test]
-    fn flag_set_clears_others_only_for_index() {
-        let cfg = RtpConfig::new().flag(sys::switch_rtp_flag_t_SWITCH_RTP_FLAG_USE_TIMER);
-        let idx = sys::switch_rtp_flag_t_SWITCH_RTP_FLAG_USE_TIMER as usize;
-        assert_eq!(
-            cfg.flags[idx],
-            sys::switch_rtp_flag_t_SWITCH_RTP_FLAG_USE_TIMER
-        );
-        assert_eq!(cfg.flags[0], 0);
-    }
-
-    #[test]
-    fn switch_bool_maps_both_directions() {
-        assert_eq!(switch_bool(true), sys::switch_bool_t_SWITCH_TRUE);
-        assert_eq!(switch_bool(false), sys::switch_bool_t_SWITCH_FALSE);
-    }
-}
-
-#[cfg(test)]
-mod packet_tests {
-    use super::*;
-
-    fn filled_packet(seq: u16, ts: u32, pt: u32, marker: bool, ssrc: u32) -> switch_rtp_packet_t {
-        let mut pkt = switch_rtp_packet_t::default();
-        pkt.header.set_version(2);
-        pkt.header.set_pt(pt);
-        pkt.header.set_m(u32::from(marker));
-        pkt.header.set_seq(seq as _);
-        pkt.header.set_ts(ts as _);
-        pkt.header.set_ssrc(ssrc as _);
-        pkt
-    }
-
-    #[test]
-    fn from_ref_reads_header_fields() {
-        let raw = filled_packet(0x1234, 0xCAFEBABE, 8, true, 0xDEAD_BEEF);
-        let pkt = RtpPacket::from_ref(&raw);
-        assert_eq!(pkt.version(), 2);
-        assert_eq!(pkt.payload_type(), 8);
-        assert!(pkt.marker());
-        assert_eq!(pkt.seq(), 0x1234);
-        assert_eq!(pkt.timestamp(), 0xCAFEBABE);
-        assert_eq!(pkt.ssrc(), 0xDEAD_BEEF);
-    }
-
-    #[test]
-    fn from_raw_null_returns_none() {
-        // SAFETY: null is explicitly permitted by the `from_raw` contract.
-        let none = unsafe { RtpPacket::from_raw(std::ptr::null_mut::<sys::switch_rtp_packet_t>()) };
-        assert!(none.is_none());
-    }
-
-    #[test]
-    fn payload_slice_is_clamped_and_reads_bytes() {
-        let mut raw = filled_packet(1, 100, 0, false, 1);
-        // Stuff a recognisable 4-byte payload; keep the rest zero. `body` is `[c_char; N]`.
-        raw.body[0] = b'F' as c_char;
-        raw.body[1] = b'S' as c_char;
-        raw.body[2] = b'W' as c_char;
-        raw.body[3] = b'T' as c_char;
-
-        let pkt = RtpPacket::from_ref(&raw);
-        // Asking for the actual payload length returns exactly those bytes.
-        assert_eq!(pkt.payload(4), b"FSWT");
-        // Asking for more than the buffer holds is clamped to the inline capacity, not panicked.
-        let clamped = pkt.payload(usize::MAX);
-        assert_eq!(clamped.len(), RTP_PACKET_BODY_CAPACITY);
-        assert_eq!(&clamped[..4], b"FSWT");
-        // Asking for zero bytes yields an empty slice.
-        assert!(pkt.payload(0).is_empty());
-    }
-
-    #[test]
-    fn as_ptr_points_at_the_underlying_struct() {
-        let raw = filled_packet(7, 7, 7, false, 7);
-        let pkt = RtpPacket::from_ref(&raw);
-        assert_eq!(pkt.as_ptr() as *const _, &raw as *const _);
-    }
-}
-
 // ── rtp control (high-frequency) ───────────────────────────────────────────
 // Wrap `switch_rtp_*` control helpers on an existing [`Rtp`] engine. Take `&Rtp` (the engine is
 // `!Copy`); all `unsafe` stays inside.
@@ -743,4 +641,106 @@ pub(crate) fn rtp_release_port(ip: impl AsRef<str>, port: sys::switch_port_t) {
     };
     // SAFETY: valid C string; plain port.
     unsafe { sys::switch_rtp_release_port(ip.as_ptr(), port) };
+}
+
+#[cfg(all(test, feature = "live_fs"))]
+mod tests {
+    use super::*;
+    use crate::status::switch_bool;
+
+    #[test]
+    fn config_builder_is_chainable() {
+        let cfg = RtpConfig::new()
+            .rx_host("127.0.0.1")
+            .rx_port(0)
+            .tx_host("127.0.0.1")
+            .tx_port(5004)
+            .payload(8)
+            .samples_per_interval(160)
+            .ms_per_packet(20)
+            .timer_name("soft");
+        assert_eq!(cfg.payload, 8);
+        assert_eq!(cfg.tx_port, 5004);
+        assert_eq!(cfg.ms_per_packet, 20);
+        assert_eq!(cfg.timer_name.as_deref(), Some("soft"));
+    }
+
+    #[test]
+    fn flag_set_clears_others_only_for_index() {
+        let cfg = RtpConfig::new().flag(sys::switch_rtp_flag_t_SWITCH_RTP_FLAG_USE_TIMER);
+        let idx = sys::switch_rtp_flag_t_SWITCH_RTP_FLAG_USE_TIMER as usize;
+        assert_eq!(
+            cfg.flags[idx],
+            sys::switch_rtp_flag_t_SWITCH_RTP_FLAG_USE_TIMER
+        );
+        assert_eq!(cfg.flags[0], 0);
+    }
+
+    #[test]
+    fn switch_bool_maps_both_directions() {
+        assert_eq!(switch_bool(true), sys::switch_bool_t_SWITCH_TRUE);
+        assert_eq!(switch_bool(false), sys::switch_bool_t_SWITCH_FALSE);
+    }
+}
+
+#[cfg(test)]
+mod packet_tests {
+    use super::*;
+
+    fn filled_packet(seq: u16, ts: u32, pt: u32, marker: bool, ssrc: u32) -> switch_rtp_packet_t {
+        let mut pkt = switch_rtp_packet_t::default();
+        pkt.header.set_version(2);
+        pkt.header.set_pt(pt);
+        pkt.header.set_m(u32::from(marker));
+        pkt.header.set_seq(seq as _);
+        pkt.header.set_ts(ts as _);
+        pkt.header.set_ssrc(ssrc as _);
+        pkt
+    }
+
+    #[test]
+    fn from_ref_reads_header_fields() {
+        let raw = filled_packet(0x1234, 0xCAFEBABE, 8, true, 0xDEAD_BEEF);
+        let pkt = RtpPacket::from_ref(&raw);
+        assert_eq!(pkt.version(), 2);
+        assert_eq!(pkt.payload_type(), 8);
+        assert!(pkt.marker());
+        assert_eq!(pkt.seq(), 0x1234);
+        assert_eq!(pkt.timestamp(), 0xCAFEBABE);
+        assert_eq!(pkt.ssrc(), 0xDEAD_BEEF);
+    }
+
+    #[test]
+    fn from_raw_null_returns_none() {
+        // SAFETY: null is explicitly permitted by the `from_raw` contract.
+        let none = unsafe { RtpPacket::from_raw(std::ptr::null_mut::<sys::switch_rtp_packet_t>()) };
+        assert!(none.is_none());
+    }
+
+    #[test]
+    fn payload_slice_is_clamped_and_reads_bytes() {
+        let mut raw = filled_packet(1, 100, 0, false, 1);
+        // Stuff a recognisable 4-byte payload; keep the rest zero. `body` is `[c_char; N]`.
+        raw.body[0] = b'F' as c_char;
+        raw.body[1] = b'S' as c_char;
+        raw.body[2] = b'W' as c_char;
+        raw.body[3] = b'T' as c_char;
+
+        let pkt = RtpPacket::from_ref(&raw);
+        // Asking for the actual payload length returns exactly those bytes.
+        assert_eq!(pkt.payload(4), b"FSWT");
+        // Asking for more than the buffer holds is clamped to the inline capacity, not panicked.
+        let clamped = pkt.payload(usize::MAX);
+        assert_eq!(clamped.len(), RTP_PACKET_BODY_CAPACITY);
+        assert_eq!(&clamped[..4], b"FSWT");
+        // Asking for zero bytes yields an empty slice.
+        assert!(pkt.payload(0).is_empty());
+    }
+
+    #[test]
+    fn as_ptr_points_at_the_underlying_struct() {
+        let raw = filled_packet(7, 7, 7, false, 7);
+        let pkt = RtpPacket::from_ref(&raw);
+        assert_eq!(pkt.as_ptr() as *const _, &raw as *const _);
+    }
 }

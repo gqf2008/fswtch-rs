@@ -72,12 +72,6 @@ impl GainController2 {
         check(status)
     }
 
-    /// The raw `fswtch_agc2_t` pointer for escape-hatch FFI.
-    #[inline]
-    pub(crate) fn as_ptr(&self) -> *mut sys::fswtch_agc2_t {
-        self.raw.as_ptr()
-    }
-
     /// Wraps an existing raw handle created elsewhere.
     ///
     /// # Safety

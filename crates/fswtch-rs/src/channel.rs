@@ -1470,6 +1470,30 @@ pub(crate) fn unbind_device_state_handler(
     status_to_result(status)
 }
 
+// ── channel helpers ────────────────────────────────────────────────────────
+
+/// Converts a cause to its Q.850 representation.
+pub fn cause_q850(cause: crate::Cause) -> crate::Cause {
+    // SAFETY: `cause.raw()` is valid.
+    crate::Cause::from_raw(unsafe { crate::sys::switch_channel_cause_q850(cause.raw()) })
+}
+
+/// The name of a device state (borrowed static string).
+pub(crate) fn device_state2str(state: crate::sys::switch_device_state_t) -> Option<&'static str> {
+    // SAFETY: returns null or a static string.
+    let ptr = unsafe { crate::sys::switch_channel_device_state2str(state) };
+    // SAFETY: null or a static C string.
+    unsafe { crate::borrowed_cstr_to_str(ptr) }
+}
+
+/// The name of a channel state (borrowed static string).
+pub(crate) fn state_name(state: crate::sys::switch_channel_state_t) -> Option<&'static str> {
+    // SAFETY: returns null or a static string.
+    let ptr = unsafe { crate::sys::switch_channel_state_name(state) };
+    // SAFETY: null or a static C string.
+    unsafe { crate::borrowed_cstr_to_str(ptr) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1518,28 +1542,4 @@ mod tests {
         assert!(CallState::HANGUP.is_down());
         assert!(CallState::UNHELD.is_down());
     }
-}
-
-// ── channel helpers ────────────────────────────────────────────────────────
-
-/// Converts a cause to its Q.850 representation.
-pub fn cause_q850(cause: crate::Cause) -> crate::Cause {
-    // SAFETY: `cause.raw()` is valid.
-    crate::Cause::from_raw(unsafe { crate::sys::switch_channel_cause_q850(cause.raw()) })
-}
-
-/// The name of a device state (borrowed static string).
-pub(crate) fn device_state2str(state: crate::sys::switch_device_state_t) -> Option<&'static str> {
-    // SAFETY: returns null or a static string.
-    let ptr = unsafe { crate::sys::switch_channel_device_state2str(state) };
-    // SAFETY: null or a static C string.
-    unsafe { crate::borrowed_cstr_to_str(ptr) }
-}
-
-/// The name of a channel state (borrowed static string).
-pub(crate) fn state_name(state: crate::sys::switch_channel_state_t) -> Option<&'static str> {
-    // SAFETY: returns null or a static string.
-    let ptr = unsafe { crate::sys::switch_channel_state_name(state) };
-    // SAFETY: null or a static C string.
-    unsafe { crate::borrowed_cstr_to_str(ptr) }
 }

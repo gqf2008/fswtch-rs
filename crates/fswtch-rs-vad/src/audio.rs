@@ -55,6 +55,8 @@ pub fn i0(x: f32) -> f32 {
 }
 
 // 获取sinc重采样核
+// Mirrors the upstream (aha/tiny-cpm) signature; kept verbatim.
+#[allow(clippy::too_many_arguments)]
 pub fn get_sinc_resample_kernel(
     orig_freq: i64,
     new_freq: i64,

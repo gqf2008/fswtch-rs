@@ -662,9 +662,11 @@ pub fn execute_application_async(
     let uuid = cstring(uuid)?;
     let app = cstring(app)?;
     let arg = cstring(arg)?;
-    let mut msg = sys::switch_core_session_message::default();
-    msg.message_id = sys::switch_core_session_message_types_t_SWITCH_MESSAGE_INDICATE_BROADCAST;
-    msg.from = b"fswtch-rs\0".as_ptr() as *mut _;
+    let mut msg = sys::switch_core_session_message {
+        message_id: sys::switch_core_session_message_types_t_SWITCH_MESSAGE_INDICATE_BROADCAST,
+        from: c"fswtch-rs".as_ptr().cast_mut(),
+        ..Default::default()
+    };
     msg.string_array_arg[0] = app.as_ptr();
     msg.string_array_arg[1] = arg.as_ptr();
     // SAFETY: `uuid` is a valid C string; `msg` is a fully zero-initialized message struct with

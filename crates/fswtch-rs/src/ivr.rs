@@ -751,104 +751,6 @@ impl Drop for DigitMachine<'_> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    #[allow(clippy::unnecessary_cast)] // MSVC: bindgen splits tagged enums (enum_t=i32, flag_t=u32)
-    fn media_flag_raw_roundtrip() {
-        // from_raw/bits is a pure newtype pass-through, so every SMF_* constant survives a round
-        // trip and equals its variant.
-        assert_eq!(
-            MediaFlag::NONE.bits(),
-            sys::switch_media_flag_enum_t_SMF_NONE as sys::switch_media_flag_t
-        );
-        assert_eq!(
-            MediaFlag::FORCE.bits(),
-            sys::switch_media_flag_enum_t_SMF_FORCE as sys::switch_media_flag_t
-        );
-        assert_eq!(
-            MediaFlag::from_raw(
-                sys::switch_media_flag_enum_t_SMF_PRIORITY as sys::switch_media_flag_t
-            )
-            .bits(),
-            MediaFlag::PRIORITY.bits()
-        );
-        assert_eq!(
-            MediaFlag::from_raw(
-                sys::switch_media_flag_enum_t_SMF_IMMEDIATE as sys::switch_media_flag_t
-            ),
-            MediaFlag::IMMEDIATE
-        );
-    }
-
-    #[test]
-    fn media_flag_combine_and_contains() {
-        let f = MediaFlag::FORCE | MediaFlag::REBRIDGE;
-        assert!(f.contains(MediaFlag::FORCE));
-        assert!(f.contains(MediaFlag::REBRIDGE));
-        assert!(!f.contains(MediaFlag::LOOP));
-        // NONE contains only itself; a non-NONE bitset does not contain NONE.
-        assert!(MediaFlag::NONE.contains(MediaFlag::NONE));
-        assert!(!f.contains(MediaFlag::NONE));
-    }
-
-    #[test]
-    #[allow(clippy::unnecessary_cast)] // MSVC: bindgen splits tagged enums (enum_t=i32, flag_t=u32)
-    fn media_flag_bitor_assign() {
-        let mut f = MediaFlag::ECHO_ALEG;
-        f |= MediaFlag::ECHO_BLEG;
-        assert_eq!(
-            f.bits(),
-            (sys::switch_media_flag_enum_t_SMF_ECHO_ALEG
-                | sys::switch_media_flag_enum_t_SMF_ECHO_BLEG)
-                as sys::switch_media_flag_t
-        );
-        assert!(f.contains(MediaFlag::ECHO_ALEG));
-        assert!(f.contains(MediaFlag::ECHO_BLEG));
-    }
-
-    #[test]
-    fn digit_action_target_raw_roundtrip() {
-        // from_raw/raw is a pure newtype pass-through, so each DIGIT_TARGET_* constant survives a
-        // round trip and equals its variant.
-        assert_eq!(
-            DigitActionTarget::SELF.raw(),
-            sys::switch_digit_action_target_t_DIGIT_TARGET_SELF
-        );
-        assert_eq!(
-            DigitActionTarget::PEER.raw(),
-            sys::switch_digit_action_target_t_DIGIT_TARGET_PEER
-        );
-        assert_eq!(
-            DigitActionTarget::BOTH.raw(),
-            sys::switch_digit_action_target_t_DIGIT_TARGET_BOTH
-        );
-        assert_eq!(
-            DigitActionTarget::from_raw(sys::switch_digit_action_target_t_DIGIT_TARGET_PEER),
-            DigitActionTarget::PEER
-        );
-        assert_eq!(
-            DigitActionTarget::from_raw(sys::switch_digit_action_target_t_DIGIT_TARGET_BOTH).raw(),
-            DigitActionTarget::BOTH.raw()
-        );
-    }
-
-    #[test]
-    fn digit_action_target_predicates() {
-        // SELF targets only the owning leg; PEER only the bridged leg; BOTH targets both.
-        assert!(DigitActionTarget::SELF.is_self());
-        assert!(!DigitActionTarget::SELF.is_peer());
-
-        assert!(DigitActionTarget::PEER.is_peer());
-        assert!(!DigitActionTarget::PEER.is_self());
-
-        assert!(DigitActionTarget::BOTH.is_self());
-        assert!(DigitActionTarget::BOTH.is_peer());
-    }
-}
-
 // ── TTS / hold / transfer / bridge / kill (high-frequency) ────────────────
 
 /// Holds the session identified by `uuid`.
@@ -985,6 +887,8 @@ pub unsafe fn schedule_transfer(
 /// Opens a TTS speech handle: `module_name` is the TTS engine (e.g. `"flite"`, `"cepstral"`),
 /// `voice_name` the voice, `rate`/`interval`/`channels` the audio format, `flags` an in/out
 /// `switch_speech_flag_t`, `pool` the APR pool for the handle's allocations.
+// Mirrors the C `switch_speech_open` signature.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn speech_open(
     sh: *mut sys::switch_speech_handle_t,
     module_name: impl AsRef<str>,
@@ -2194,5 +2098,103 @@ impl Session {
         status_to_result(unsafe {
             sys::switch_ivr_signal_bridge(self.as_ptr(), peer_session.as_ptr())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[allow(clippy::unnecessary_cast)] // MSVC: bindgen splits tagged enums (enum_t=i32, flag_t=u32)
+    fn media_flag_raw_roundtrip() {
+        // from_raw/bits is a pure newtype pass-through, so every SMF_* constant survives a round
+        // trip and equals its variant.
+        assert_eq!(
+            MediaFlag::NONE.bits(),
+            sys::switch_media_flag_enum_t_SMF_NONE as sys::switch_media_flag_t
+        );
+        assert_eq!(
+            MediaFlag::FORCE.bits(),
+            sys::switch_media_flag_enum_t_SMF_FORCE as sys::switch_media_flag_t
+        );
+        assert_eq!(
+            MediaFlag::from_raw(
+                sys::switch_media_flag_enum_t_SMF_PRIORITY as sys::switch_media_flag_t
+            )
+            .bits(),
+            MediaFlag::PRIORITY.bits()
+        );
+        assert_eq!(
+            MediaFlag::from_raw(
+                sys::switch_media_flag_enum_t_SMF_IMMEDIATE as sys::switch_media_flag_t
+            ),
+            MediaFlag::IMMEDIATE
+        );
+    }
+
+    #[test]
+    fn media_flag_combine_and_contains() {
+        let f = MediaFlag::FORCE | MediaFlag::REBRIDGE;
+        assert!(f.contains(MediaFlag::FORCE));
+        assert!(f.contains(MediaFlag::REBRIDGE));
+        assert!(!f.contains(MediaFlag::LOOP));
+        // NONE contains only itself; a non-NONE bitset does not contain NONE.
+        assert!(MediaFlag::NONE.contains(MediaFlag::NONE));
+        assert!(!f.contains(MediaFlag::NONE));
+    }
+
+    #[test]
+    #[allow(clippy::unnecessary_cast)] // MSVC: bindgen splits tagged enums (enum_t=i32, flag_t=u32)
+    fn media_flag_bitor_assign() {
+        let mut f = MediaFlag::ECHO_ALEG;
+        f |= MediaFlag::ECHO_BLEG;
+        assert_eq!(
+            f.bits(),
+            (sys::switch_media_flag_enum_t_SMF_ECHO_ALEG
+                | sys::switch_media_flag_enum_t_SMF_ECHO_BLEG)
+                as sys::switch_media_flag_t
+        );
+        assert!(f.contains(MediaFlag::ECHO_ALEG));
+        assert!(f.contains(MediaFlag::ECHO_BLEG));
+    }
+
+    #[test]
+    fn digit_action_target_raw_roundtrip() {
+        // from_raw/raw is a pure newtype pass-through, so each DIGIT_TARGET_* constant survives a
+        // round trip and equals its variant.
+        assert_eq!(
+            DigitActionTarget::SELF.raw(),
+            sys::switch_digit_action_target_t_DIGIT_TARGET_SELF
+        );
+        assert_eq!(
+            DigitActionTarget::PEER.raw(),
+            sys::switch_digit_action_target_t_DIGIT_TARGET_PEER
+        );
+        assert_eq!(
+            DigitActionTarget::BOTH.raw(),
+            sys::switch_digit_action_target_t_DIGIT_TARGET_BOTH
+        );
+        assert_eq!(
+            DigitActionTarget::from_raw(sys::switch_digit_action_target_t_DIGIT_TARGET_PEER),
+            DigitActionTarget::PEER
+        );
+        assert_eq!(
+            DigitActionTarget::from_raw(sys::switch_digit_action_target_t_DIGIT_TARGET_BOTH).raw(),
+            DigitActionTarget::BOTH.raw()
+        );
+    }
+
+    #[test]
+    fn digit_action_target_predicates() {
+        // SELF targets only the owning leg; PEER only the bridged leg; BOTH targets both.
+        assert!(DigitActionTarget::SELF.is_self());
+        assert!(!DigitActionTarget::SELF.is_peer());
+
+        assert!(DigitActionTarget::PEER.is_peer());
+        assert!(!DigitActionTarget::PEER.is_self());
+
+        assert!(DigitActionTarget::BOTH.is_self());
+        assert!(DigitActionTarget::BOTH.is_peer());
     }
 }

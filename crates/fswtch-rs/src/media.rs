@@ -117,7 +117,7 @@ pub struct MediaBug {
 }
 
 impl MediaBug {
-    pub(crate) fn as_ptr(self) -> *mut sys::switch_media_bug_t {
+    pub(crate) fn as_ptr(&self) -> *mut sys::switch_media_bug_t {
         self.raw.as_ptr()
     }
 

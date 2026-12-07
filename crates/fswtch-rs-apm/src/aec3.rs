@@ -318,12 +318,6 @@ impl EchoCanceller3 {
         }
     }
 
-    /// The raw `fswtch_aec3_t` pointer for escape-hatch FFI.
-    #[inline]
-    pub(crate) fn as_ptr(&self) -> *mut sys::fswtch_aec3_t {
-        self.raw.as_ptr()
-    }
-
     /// Wraps an existing raw handle created elsewhere.
     ///
     /// # Safety

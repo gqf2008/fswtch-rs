@@ -811,7 +811,7 @@ pub struct IoRoutines(NonNull<sys::switch_io_routines_t>);
 impl IoRoutines {
     /// The raw `switch_io_routines_t` pointer, for internal FFI use.
     #[inline]
-    pub(crate) fn as_ptr(self) -> *mut sys::switch_io_routines_t {
+    pub(crate) fn as_ptr(&self) -> *mut sys::switch_io_routines_t {
         self.0.as_ptr()
     }
 }
@@ -1058,7 +1058,7 @@ impl StateHandlerTable {
 
     /// The raw `switch_state_handler_table_t` pointer, for internal FFI use.
     #[inline]
-    pub(crate) fn as_ptr(self) -> *mut sys::switch_state_handler_table_t {
+    pub(crate) fn as_ptr(&self) -> *mut sys::switch_state_handler_table_t {
         self.0.as_ptr()
     }
 }

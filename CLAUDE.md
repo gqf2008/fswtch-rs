@@ -65,11 +65,13 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets
 ```
 
-CI (`.github/workflows/ci.yml`) runs exactly `cargo fmt --all --check`,
+CI (`.github/workflows/ci.yml`) runs `cargo fmt --all --check`,
 `cargo check --workspace --all-targets`, and `cargo clippy --workspace
---all-targets` on ubuntu + macos, and deliberately **does not run `cargo test`**
-(the cdylib examples need a FreeSWITCH import lib to link). Match that gate
-before pushing.
+--all-targets -- -D warnings` on ubuntu + macos. It also runs a macOS
+`cargo test --workspace --lib` job (the test binary leaves FreeSWITCH symbols
+undefined, which Linux's linker rejects), an MSRV 1.88 `cargo check -p
+fswtch-rs --lib --locked` job, and a `cargo package --list` job for all seven
+crates. Match that gate before pushing.
 
 An untracked local `.cargo/config.toml` may redirect `target-dir` outside the
 repo (on the maintainer's machine: `/Volumes/DataExt/tmp/cargo-target/fswtch-rs`),
