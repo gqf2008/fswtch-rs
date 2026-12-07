@@ -125,6 +125,22 @@ impl Resample {
         unsafe { (*self.raw.as_ptr()).to_size }
     }
 
+    /// Resets the resampler's streaming state (Speex filter memory).
+    ///
+    /// Call after a discontinuity (for example when [`crate::Vad::reset`] restarts a stream) so
+    /// audio history from the previous stream does not bleed into the next one.
+    pub fn reset(&mut self) {
+        let raw = self.raw.as_ptr();
+        // SAFETY: `raw` is a live resampler handle. `resampler` is the Speex state created by
+        // `switch_resample_perform_create` (null only before initialization, never in practice).
+        unsafe {
+            let state = (*raw).resampler as *mut sys::SpeexResamplerState;
+            if !state.is_null() {
+                sys::speex_resampler_reset_mem(state);
+            }
+        }
+    }
+
     /// Resamples `src` and returns a borrowed slice of the resampled output.
     ///
     /// The returned slice borrows the resampler's internal `to` buffer; each call overwrites the

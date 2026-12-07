@@ -8,7 +8,7 @@
 //!   8/16/32/48 kHz. The historical default.
 //! - [`VadEngine::Earshot`] — [`earshot`](https://crates.io/crates/earshot), a pure-Rust neural
 //!   VAD. Its model is trained at 16 kHz / 256-sample (16 ms) frames, so non-16 kHz input is
-//!   transparently upsampled to 16 kHz with [`crate::Resample`] (FreeSWITCH's resampler); at 16 kHz
+//!   transparently resampled to 16 kHz with [`crate::Resample`] (FreeSWITCH's resampler); at 16 kHz
 //!   the engine touches no FreeSWITCH symbol.
 //!
 //! Both engines share an identical API surface — [`Vad::process`] returns [`VadState`] transitions
@@ -133,7 +133,7 @@ impl fmt::Display for VadState {
 pub struct Vad {
     backend: VadBackend,
     // The *effective* rate (0 → 8000, matching `switch_vad_init`); used for frame math in
-    // `speech_segments` and to drive the earshot resampler (rate != 16000 → upsample).
+    // `speech_segments` and to drive the earshot resampler (rate != 16000 → resample).
     sample_rate: u32,
     channels: i32,
     // Not thread-safe; both backends mutate state through `&mut self`.
@@ -145,8 +145,8 @@ enum VadBackend {
     /// FreeSWITCH `switch_vad_t`. Owned: `Drop` calls `switch_vad_destroy`.
     FreeSwitch(NonNull<sys::switch_vad_t>),
     /// earshot neural VAD. `inner` is pure-Rust (16 kHz); boxed because `earshot::Detector`
-    /// (~8 KiB) would otherwise inflate this enum variant (clippy::large_enum_variant).
-    /// `resampler` upsamples input → 16 kHz when `sample_rate != 16000` (FreeSWITCH's resampler).
+    /// (~5 KiB) would otherwise inflate this enum variant (clippy::large_enum_variant).
+    /// `resampler` resamples input → 16 kHz when `sample_rate != 16000` (FreeSWITCH's resampler).
     #[cfg(feature = "earshot")]
     Earshot {
         inner: Box<EarshotInner>,
@@ -190,7 +190,7 @@ impl Vad {
             }
             #[cfg(feature = "earshot")]
             VadEngine::Earshot => {
-                // 16 kHz → no resampling; any other rate → upsample to the 16 kHz the model needs.
+                // 16 kHz → no resampling; any other rate → resample to the 16 kHz the model needs.
                 let resampler = if rate == EARSHOT_RATE {
                     None
                 } else {
@@ -290,7 +290,16 @@ impl Vad {
                 unsafe { sys::switch_vad_reset(raw.as_ptr()) };
             }
             #[cfg(feature = "earshot")]
-            VadBackend::Earshot { inner, .. } => inner.reset(),
+            VadBackend::Earshot {
+                inner, resampler, ..
+            } => {
+                inner.reset();
+                // Drop the resampler's Speex filter history too: otherwise the first frames after
+                // a reset are filtered with the previous stream's state.
+                if let Some(resampler) = resampler {
+                    resampler.reset();
+                }
+            }
         }
     }
 
@@ -411,7 +420,9 @@ impl Vad {
     ///
     /// [`set_param`]: Self::set_param
     pub fn speech_segments(&mut self, pcm: &[i16], frame_ms: u32) -> Vec<SpeechSegment> {
-        let frame = self.frame_samples(frame_ms);
+        // Clamp to the input length: a huge `frame_ms` must not allocate a scratch buffer
+        // proportional to the request (it would otherwise abort on OOM).
+        let frame = self.frame_samples(frame_ms).min(pcm.len());
         let mut segs = self.coarse_segments(pcm, frame);
         snap_segments(pcm, frame, &mut segs);
         segs
@@ -437,10 +448,17 @@ impl Vad {
             }
             let st = self.process(&mut scratch);
             let end = (off + frame).min(pcm.len());
-            if st == VadState::START_TALKING && !in_speech {
+            // Track the speaking *category* rather than exact START/STOP equality: one `process`
+            // call can span several internal 16 ms earshot frames (e.g. `speech_segments` with
+            // 20/30 ms frames) and only returns the last frame's state, so an earlier frame's
+            // START/STOP would otherwise be lost and the utterance dropped or merged. `ERROR`
+            // and unknown states remain ignored, as before.
+            let talking = st.is_talking();
+            let not_talking = st == VadState::NONE || st == VadState::STOP_TALKING;
+            if talking && !in_speech {
                 seg_start = off;
                 in_speech = true;
-            } else if st == VadState::STOP_TALKING && in_speech {
+            } else if not_talking && in_speech {
                 segs.push(SpeechSegment {
                     start_sample: seg_start,
                     end_sample: end,
@@ -498,11 +516,12 @@ impl fmt::Debug for Vad {
     }
 }
 
-/// earshot's model: 16 kHz, 256-sample (16 ms) frames.
+/// earshot's model: 16 kHz, 256-sample (16 ms) frames — taken from earshot's own exported
+/// constants so the wrapper cannot drift from the model geometry on a dependency upgrade.
 #[cfg(feature = "earshot")]
-const EARSHOT_RATE: u32 = 16_000;
+const EARSHOT_RATE: u32 = earshot::SAMPLE_RATE as u32;
 #[cfg(feature = "earshot")]
-const EARSHOT_FRAME: usize = 256;
+const EARSHOT_FRAME: usize = earshot::FRAME_SIZE;
 
 /// Pure-Rust earshot VAD core: scores 16 kHz mono PCM in 256-sample frames and emits
 /// [`VadState`] transitions via a FreeSWITCH-style hysteresis.
@@ -549,10 +568,19 @@ impl EarshotInner {
     fn process_16k(&mut self, mono: &[i16]) -> VadState {
         self.stage.extend_from_slice(mono);
         let mut last = self.state;
-        while self.stage.len() >= EARSHOT_FRAME {
-            let score = self.detector.predict(&self.stage[..EARSHOT_FRAME]).as_f32();
+        let mut consumed = 0;
+        while self.stage.len() >= consumed + EARSHOT_FRAME {
+            let score = self
+                .detector
+                .predict(&self.stage[consumed..consumed + EARSHOT_FRAME])
+                .as_f32();
             last = self.step(score);
-            self.stage.drain(..EARSHOT_FRAME);
+            consumed += EARSHOT_FRAME;
+        }
+        if consumed > 0 {
+            // Compact once: draining inside the loop would memmove the unconsumed tail for every
+            // frame, which is quadratic when a caller feeds a large block in one `process` call.
+            self.stage.drain(..consumed);
         }
         self.state = last;
         last
@@ -671,12 +699,16 @@ pub struct SpeechSegment {
 impl SpeechSegment {
     /// Segment duration in milliseconds at `sample_rate` Hz.
     pub fn duration_ms(&self, sample_rate: u32) -> u32 {
-        ((self.end_sample - self.start_sample) as u32 * 1000) / sample_rate
+        // u64 math: the span times 1000 overflows u32 once a segment exceeds ~4.29M samples
+        // (a single >268 s utterance at 16 kHz), which debug builds panic on and release wraps.
+        (((self.end_sample - self.start_sample) as u64 * 1000) / sample_rate as u64) as u32
     }
 
     /// The slice of `pcm` this segment covers (clamped to `pcm.len()`).
     pub fn samples<'a>(&self, pcm: &'a [i16]) -> &'a [i16] {
-        &pcm[self.start_sample..self.end_sample.min(pcm.len())]
+        let start = self.start_sample.min(pcm.len());
+        let end = self.end_sample.min(pcm.len()).max(start);
+        &pcm[start..end]
     }
 }
 
@@ -758,9 +790,10 @@ mod tests {
     /// for the broadband content real speech carries. earshot is trained on real speech, so a pure
     /// 220 Hz tone may not score as voice — this raises the chance the neural VAD fires.
     ///
-    /// Still synthetic; the `live_fs` earshot tests using it must be **confirmed on a real
-    /// FreeSWITCH build** (they cannot run in the headers-only default build).
-    #[cfg(all(feature = "earshot", feature = "live_fs"))]
+    /// Still synthetic: `earshot_speech_raises_start_talking` pins the fixture against the model
+    /// without a FreeSWITCH link, while the `live_fs` tests using it (the resampler path) must be
+    /// **confirmed on a real FreeSWITCH build**.
+    #[cfg(feature = "earshot")]
     fn synthetic_speech(rate: u32, silence_ms: u32, speech_ms: u32, amp: i16) -> Vec<i16> {
         let n = rate as usize * (silence_ms * 2 + speech_ms) as usize / 1000;
         let mut pcm = vec![0i16; n];
@@ -829,6 +862,47 @@ mod tests {
             "end should be near speech end {speech_end}, got {}",
             s.end_sample
         );
+    }
+
+    #[test]
+    fn samples_clamps_both_ends() {
+        let pcm = vec![1i16; 10];
+        let tail = SpeechSegment {
+            start_sample: 8,
+            end_sample: 20,
+        };
+        assert_eq!(tail.samples(&pcm), &pcm[8..]);
+        let past_end = SpeechSegment {
+            start_sample: 20,
+            end_sample: 30,
+        };
+        assert!(past_end.samples(&pcm).is_empty());
+        let reversed = SpeechSegment {
+            start_sample: 5,
+            end_sample: 3,
+        };
+        assert!(reversed.samples(&pcm).is_empty());
+    }
+
+    #[cfg(feature = "earshot")]
+    #[test]
+    fn speech_segments_clamps_huge_frame_ms() {
+        // Must not allocate `frame_samples(u32::MAX)`; the frame is clamped to `pcm.len()`.
+        let pcm = synthetic_speech(EARSHOT_RATE, 100, 300, 12_000);
+        let mut vad = Vad::with_engine(EARSHOT_RATE as i32, 1, VadEngine::Earshot)
+            .expect("earshot vad at 16 kHz");
+        let _ = vad.speech_segments(&pcm, u32::MAX);
+        assert!(vad.speech_segments(&[], u32::MAX).is_empty());
+    }
+
+    #[test]
+    fn duration_ms_handles_long_segments() {
+        // 300 s at 16 kHz: `span * 1000` exceeds u32 without the u64 intermediate.
+        let seg = SpeechSegment {
+            start_sample: 0,
+            end_sample: 16_000 * 300,
+        };
+        assert_eq!(seg.duration_ms(16_000), 300_000);
     }
 
     #[test]
@@ -936,6 +1010,40 @@ mod tests {
             inner.state(),
             VadState::NONE,
             "silence must not start speech"
+        );
+    }
+
+    /// Speech-like audio must raise `START_TALKING` without any FreeSWITCH link. This pins the
+    /// earshot model/score behavior in the default build; the `live_fs` tests below exercise the
+    /// same fixture through `Vad`, but only run with a real FreeSWITCH build.
+    #[cfg(feature = "earshot")]
+    #[test]
+    fn earshot_speech_raises_start_talking() {
+        let pcm = synthetic_speech(EARSHOT_RATE, 500, 1000, 12_000);
+        let mut inner = EarshotInner::new();
+        let mut saw_start = false;
+        for chunk in pcm.as_chunks::<EARSHOT_FRAME>().0 {
+            if inner.process_16k(chunk) == VadState::START_TALKING {
+                saw_start = true;
+            }
+        }
+        assert!(saw_start, "speech-like audio must trigger START_TALKING");
+    }
+
+    /// `speech_segments` documents that earshot accepts any `frame_ms` (it re-frames to 16 ms
+    /// internally). A 30 ms caller frame makes one `process` call complete two internal frames
+    /// and returns only the last state, so the START transition can be masked; the utterance
+    /// must still be reported. Link-free: at 16 kHz the earshot path calls no FreeSWITCH symbol.
+    #[cfg(feature = "earshot")]
+    #[test]
+    fn earshot_speech_segments_with_30ms_frames() {
+        let pcm = synthetic_speech(EARSHOT_RATE, 500, 1000, 12_000);
+        let mut vad = Vad::with_engine(EARSHOT_RATE as i32, 1, VadEngine::Earshot)
+            .expect("earshot vad at 16 kHz");
+        let segs = vad.speech_segments(&pcm, 30);
+        assert!(
+            !segs.is_empty(),
+            "30 ms framing must not drop the utterance"
         );
     }
 

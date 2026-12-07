@@ -2,6 +2,25 @@
 
 All notable changes to this workspace.
 
+## 0.12.1
+
+- VAD fixes found by review:
+  - `speech_segments` no longer drops utterances when the caller's `frame_ms`
+    spans more than one internal 16 ms earshot frame (e.g. 30/50 ms); it tracks
+    the speaking category instead of exact START/STOP equality.
+  - `EARSHOT_FRAME`/`EARSHOT_RATE` derive from `earshot::FRAME_SIZE`/
+    `SAMPLE_RATE`, so a 2.x geometry change cannot silently mis-feed the model.
+  - `SpeechSegment::duration_ms` uses u64 math (no overflow past ~268 s).
+  - `coarse_segments` compacts the staging buffer once per call (was quadratic
+    for large buffers).
+  - `Vad::reset()` now also resets the earshot resampler (`Resample::reset`,
+    a new additive API).
+  - `speech_segments` clamps `frame_ms` to the buffer length, so an oversized
+    frame cannot trigger a huge allocation.
+  - `SpeechSegment::samples` clamps both ends, including reversed ranges.
+- New link-free earshot speech tests pin the 2.0 model behavior in the default
+  build.
+
 ## 0.12.0
 
 - **Breaking:** MSRV raised to Rust 1.95. The default `earshot` feature now
