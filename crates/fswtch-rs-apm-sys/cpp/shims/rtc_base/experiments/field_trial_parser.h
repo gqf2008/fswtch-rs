@@ -1,5 +1,16 @@
 // fswtch-apm shim: minimal reimplementation of rtc_base/experiments/field_trial_parser.h
 //
+// Vendoring decision (Phase 1): the real upstream header was evaluated and
+// deliberately NOT vendored. It is declaration-only, so it would also require
+// compiling rtc_base/experiments/field_trial_parser.cc (the
+// FieldTrialParameterInterface ctor/dtor, ParseFieldTrial, and the
+// ParseTypedParameter specializations) plus more of rtc_base/absl (string
+// utilities, type_traits/safe_compare). The only consumer in this closure is
+// EchoCanceller3Config::AdjustConfig via FieldTrialsView: in this build every
+// Lookup() returns "" (no field trials), so the parser only has to preserve
+// the defaults. This header-only shim does that and avoids pulling in that
+// subtree.
+//
 // AEC3's AdjustConfig uses `FieldTrialParameter<double>("", default)` /
 // `FieldTrialParameter<int>("key", default)` then `ParseFieldTrial({&p}, str)`
 // then `p.Get()`. With the (shim) FieldTrialsView returning "" for every

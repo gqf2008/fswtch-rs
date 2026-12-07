@@ -17,9 +17,11 @@ endif()
 #  * rtc_base/system/arch.h defines WEBRTC_ARCH_X86_FAMILY on x86/x64 and
 #    WEBRTC_ARCH_ARM_FAMILY on aarch64. The AEC3 runtime dispatch in the base
 #    TUs (`switch (Aec3Optimization)` under `#if defined(WEBRTC_ARCH_X86_FAMILY)`)
-#    references the *_avx2.cc / ooura *_SSE2 / cpu_info::Supports symbols, so on
-#    x86 those TUs are compiled (x86-only block below). On aarch64 that dispatch
-#    is compiled out entirely and only the portable scalar C++ paths remain.
+#    and SincResampler's Convolve dispatch (same macro) reference the *_avx2.cc /
+#    *_sse.cc / ooura *_SSE2 / cpu_info::Supports symbols, so on x86 those TUs
+#    are compiled (x86-only block below). On aarch64 that dispatch is compiled
+#    out (WEBRTC_HAS_NEON is not defined) and only the portable scalar C++ paths
+#    remain: the resampler uses Convolve_C, AEC3 its scalar kernels.
 #  * WEBRTC_HAS_NEON / MIPS_FPU_LE are never defined: the NEON/mips kernels are
 #    not vendored, so ARM and other targets stay on the scalar C paths.
 #  * WEBRTC_APM_DEBUG_DUMP=0 disables ApmDataDumper's WavWriter/raw-file dump
@@ -49,6 +51,12 @@ list(FILTER NS_SRCS EXCLUDE REGEX "/\\._")
 
 # Real APM helper translation units (kept verbatim) + the Ooura 128-FFT and the
 # newly-vendored ChannelBuffer container, plus the C wrapper.
+#
+# The signal_processing QMF (2-band analysis/synthesis) and the resampler are
+# now the real upstream implementations, not shims. `splitting_filter.c` is
+# compiled as C++ (LANGUAGE CXX below) because the local rtc_base/checks.h shim
+# is C++-only; the file itself is valid C++.
+#
 # AGC2 (scalar: fixed digital gain + limiter, adaptive/RNN disabled) — the four
 # leaf translation units of GainController2's scalar path. gain_controller2.cc
 # itself is intentionally NOT compiled (see wrapper/agc2_c_api.cc): its ctor and
@@ -62,6 +70,12 @@ set(AEC3_HELPER_SRCS
     common_audio/third_party/ooura/fft_size_256/fft4g.cc
     common_audio/channel_buffer.cc
     common_audio/audio_util.cc
+    common_audio/signal_processing/splitting_filter.c
+    common_audio/signal_processing/spl_inl.c
+    common_audio/resampler/push_resampler.cc
+    common_audio/resampler/push_sinc_resampler.cc
+    common_audio/resampler/sinc_resampler.cc
+    rtc_base/memory/aligned_malloc.cc
     modules/audio_processing/audio_buffer.cc
     modules/audio_processing/high_pass_filter.cc
     modules/audio_processing/splitting_filter.cc
@@ -77,14 +91,28 @@ set(AEC3_HELPER_SRCS
 
 add_library(fswtch_apm STATIC ${AEC3_SRCS} ${NS_SRCS} ${AEC3_HELPER_SRCS})
 
+# `splitting_filter.c` is upstream C, but it includes rtc_base/checks.h, whose
+# local shim is C++-only (namespaces/classes). Compile it as C++ — the source is
+# valid C++ and the QMF entry points are declared extern "C" by
+# signal_processing_library.h, so the symbols keep C linkage for the C++ caller
+# (modules/audio_processing/splitting_filter.cc).
+set_source_files_properties(common_audio/signal_processing/splitting_filter.c
+    PROPERTIES LANGUAGE CXX)
+
 # Include search order: real vendored tree first, shim tree as fallback. Real
-# AEC3/ooura/helper headers win; the shim tree provides the utility layer
-# (rtc_base/absl/system_wrappers) and the two minimal fan-out roots
-# (api/audio/audio_processing.h, api/environment/environment.h).
+# AEC3/ooura/resampler/signal_processing/helper headers win; the shim tree
+# provides the utility layer (rtc_base/absl/system_wrappers) and the two minimal
+# fan-out roots (api/audio/audio_processing.h, api/environment/environment.h).
 target_include_directories(fswtch_apm PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/shims
 )
+
+# windows.h defines min/max macros that would break std::min/std::max in the
+# resampler/AGC2 code; align with WebRTC's NOMINMAX policy.
+if(WIN32)
+  target_compile_definitions(fswtch_apm PRIVATE NOMINMAX)
+endif()
 
 # Scalar / no-debug-dump / no-neural defines.
 target_compile_definitions(fswtch_apm PRIVATE
@@ -124,13 +152,19 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64|i[3-6]86|x86|X86")
   target_sources(fswtch_apm PRIVATE
       common_audio/third_party/ooura/fft_size_128/ooura_fft_sse2.cc)
 
-  # AEC3 AVX2 kernels (some also use FMA intrinsics).
+  # SincResampler SSE2 convolution kernel. Like Ooura SSE2, no extra flag on
+  # x86-64 (SSE2 is part of the baseline ABI).
+  target_sources(fswtch_apm PRIVATE
+      common_audio/resampler/sinc_resampler_sse.cc)
+
+  # AEC3 + resampler AVX2 kernels (some also use FMA intrinsics).
   set(APM_AVX2_SRCS
       modules/audio_processing/aec3/vector_math_avx2.cc
       modules/audio_processing/aec3/fft_data_avx2.cc
       modules/audio_processing/aec3/matched_filter_avx2.cc
       modules/audio_processing/aec3/adaptive_fir_filter_avx2.cc
       modules/audio_processing/aec3/adaptive_fir_filter_erl_avx2.cc
+      common_audio/resampler/sinc_resampler_avx2.cc
   )
   target_sources(fswtch_apm PRIVATE ${APM_AVX2_SRCS})
   if(MSVC)

@@ -51,8 +51,10 @@ const fswtch_aec3_config_t* fswtch_aec3_default_config(void);
  * neural residual echo estimator is disabled (neural=nullptr -> traditional
  * residual-echo-estimator path).
  *
- * `sample_rate_hz` must be 16000 or 48000 (16 kHz recommended; 32 kHz needs
- * the QMF shim, not yet wired; 8 kHz is NOT supported — NumBandsForRate(8000)=0
+ * `sample_rate_hz` must be one of WebRTC's full-band rates: 16000, 32000 or
+ * 48000 (16 kHz recommended). 32 kHz drives the 2-band QMF path and is fully
+ * supported by this C ABI; the higher-level Rust wrapper currently exposes only
+ * 16/48 kHz. 8 kHz is NOT supported — NumBandsForRate(8000)=0
  * would construct zero-band internals and crash on first process call). Returns
  * NULL on allocation failure or bad args.
  */
