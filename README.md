@@ -27,6 +27,8 @@ unwind across the FFI boundary into FreeSWITCH, and `fswtch_rs::sys` is kept
 | [`fswtch-rs-src`](crates/fswtch-rs-src) | Packaged FreeSWITCH headers for the default bundled build. |
 | [`fswtch-rs-apm`](crates/fswtch-rs-apm) | Safe wrappers over vendored WebRTC audio-processing C++ (AEC3 / HPF / NS / AGC2). |
 | [`fswtch-rs-apm-sys`](crates/fswtch-rs-apm-sys) | Raw bindings to the vendored WebRTC audio-processing C++. |
+| [`fswtch-rs-vad`](crates/fswtch-rs-vad) | Standalone FireRedVAD streaming VAD inference (candle, CPU); no FreeSWITCH symbols. |
+| [`fswtch-rs-rt`](crates/fswtch-rs-rt) | Process-shared tokio runtime (`dylib`) shared by deployable modules. |
 
 **Deployable modules** — cdylib endpoint interfaces built on `fswtch-rs` live
 **downstream** (e.g. the `vox-seat` repo), not in this workspace. The
@@ -120,7 +122,7 @@ FREESWITCH_INCLUDE_DIR=/usr/include/freeswitch \
 - `earshot` *(default)* — neural VAD engine (`VadEngine::Earshot`).
 - `live_fs` — enables tests that call the live FreeSWITCH C API (needs a real build via `FREESWITCH_LIB_DIR` or pkg-config).
 
-MSRV: **Rust 1.87**.
+MSRV: **Rust 1.88**.
 
 ## Deployable module naming
 

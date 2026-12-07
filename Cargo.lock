@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "fswtch-rs"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "base64 0.22.1",
  "earshot",
@@ -770,7 +770,7 @@ dependencies = [
 
 [[package]]
 name = "fswtch-rs-apm"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "fswtch-rs",
  "fswtch-rs-apm-sys",
@@ -778,7 +778,7 @@ dependencies = [
 
 [[package]]
 name = "fswtch-rs-apm-sys"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "bindgen",
  "cmake",
@@ -786,7 +786,7 @@ dependencies = [
 
 [[package]]
 name = "fswtch-rs-rt"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "tokio",
  "tracing",
@@ -794,11 +794,11 @@ dependencies = [
 
 [[package]]
 name = "fswtch-rs-src"
-version = "0.10.2"
+version = "0.11.0"
 
 [[package]]
 name = "fswtch-rs-sys"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "bindgen",
  "fswtch-rs-src",
@@ -807,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "fswtch-rs-vad"
-version = "0.10.2"
+version = "0.11.0"
 dependencies = [
  "anyhow",
  "candle-core",
@@ -1984,9 +1984,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"

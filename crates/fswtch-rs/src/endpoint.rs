@@ -50,9 +50,10 @@ use std::os::raw::c_char;
 use std::ptr::NonNull;
 
 use crate::command::borrowed_cstr_to_str;
+use crate::requested::SessionHandover;
 use crate::{
     CAUSE_REQUESTED_CHAN_UNAVAIL, CAUSE_SUCCESS, CallDirection, CallerProfile, Cause, MediaFrame,
-    MediaFrameMut, OriginateFlag, Result, SUCCESS, Session, Status, cstring, sys,
+    MediaFrameMut, OriginateFlag, RequestedSession, Result, SUCCESS, Session, Status, cstring, sys,
 };
 
 /// A borrowed view of a FreeSWITCH media frame in an endpoint I/O callback.
@@ -657,23 +658,68 @@ impl IoRoutinesBuilder {
 /// origination. [`OutgoingResult::success`] does both; [`OutgoingResult::refused`]
 /// is the safe default.
 pub struct OutgoingResult {
-    pub cause: Cause,
-    pub new_session: Option<Session>,
+    cause: Cause,
+    new_session: Option<Session>,
+    /// Held until the trampoline publishes `new_session` to FreeSWITCH; if the
+    /// result is dropped first, dropping this guard hangs the session up instead
+    /// of leaking it.
+    handover: Option<SessionHandover>,
 }
 
 impl OutgoingResult {
     /// Refuse the outgoing leg (`SWITCH_CAUSE_REQUESTED_CHAN_UNAVAIL`, no session).
+    #[must_use]
     pub fn refused() -> Self {
+        Self::refused_with(CAUSE_REQUESTED_CHAN_UNAVAIL)
+    }
+
+    /// Refuse the outgoing leg with a caller-supplied cause (no session).
+    ///
+    /// `cause` must not be [`CAUSE_SUCCESS`] — use [`success`](Self::success) to
+    /// accept a leg.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `cause` is [`CAUSE_SUCCESS`]. Inside an `outgoing_channel`
+    /// callback the trampoline's `catch_unwind` turns that into
+    /// `REQUESTED_CHAN_UNAVAIL`.
+    #[must_use]
+    pub fn refused_with(cause: Cause) -> Self {
+        assert_ne!(
+            cause, CAUSE_SUCCESS,
+            "refused_with() must not carry SUCCESS"
+        );
         Self {
-            cause: CAUSE_REQUESTED_CHAN_UNAVAIL,
+            cause,
             new_session: None,
+            handover: None,
         }
     }
-    /// Accept the outgoing leg, handing `session` to FreeSWITCH.
-    pub fn success(session: Session) -> Self {
+
+    /// Accept the outgoing leg, taking ownership of `requested`.
+    ///
+    /// Consuming the [`RequestedSession`] is the only way a session reaches
+    /// FreeSWITCH, so the wrapper cannot later free a session FreeSWITCH owns.
+    /// The wrapper's session read lock is held until the trampoline has written
+    /// the session into FreeSWITCH's out-param. A synthesized endpoint must first
+    /// move the channel out of `CS_NEW` (`set_state(ChannelState::INIT)`) and
+    /// answer it; see [`RequestedSession`].
+    #[must_use]
+    pub fn success(requested: RequestedSession) -> Self {
+        let handover = requested.into_handover();
         Self {
             cause: CAUSE_SUCCESS,
-            new_session: Some(session),
+            new_session: Some(handover.session()),
+            handover: Some(handover),
+        }
+    }
+
+    /// Releases the wrapper's session read lock now that the session has been
+    /// published to FreeSWITCH.
+    fn publish(&mut self) {
+        if let Some(mut handover) = self.handover.take() {
+            handover.mark_published();
+            // Dropped here: no teardown, just the read-lock release.
         }
     }
 }
@@ -822,9 +868,13 @@ unsafe extern "C" fn outgoing_trampoline<T: EndpointIoRoutines>(
     _event: *mut sys::switch_event_t,
     caller_profile: *mut sys::switch_caller_profile_t,
     new_session_out: *mut *mut sys::switch_core_session_t,
-    pool_out: *mut *mut sys::switch_memory_pool_t,
+    // Optional *donated* pool (in-param): FreeSWITCH forwards it to the callback
+    // and never reads it back, so it must not be written.
+    _pool: *mut *mut sys::switch_memory_pool_t,
     flags: sys::switch_originate_flag_t,
-    cause_out: *mut sys::switch_call_cause_t,
+    // The caller's cancellation flag (read by `switch_ivr_originate`). The
+    // callback's return value already carries the result cause; never write it.
+    _cancel_cause: *mut sys::switch_call_cause_t,
 ) -> sys::switch_call_cause_t {
     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: FreeSWITCH guarantees `session` is a live session pointer (or
@@ -840,31 +890,47 @@ unsafe extern "C" fn outgoing_trampoline<T: EndpointIoRoutines>(
             Some(ep) => ep,
             None => return OutgoingResult::refused(),
         };
-        let result = T::outgoing_channel(
+        let mut result = T::outgoing_channel(
             session.as_ref(),
             caller_profile,
             &endpoint,
             OriginateFlag::from_raw(flags),
         );
+        // FreeSWITCH's originate consumers expect the new leg to carry a caller
+        // profile (`originate_function` flips the caller ID on it). Clone the
+        // originator's profile onto the new session if the endpoint did not set
+        // one; without it a synthesized leg can make originate dereference NULL.
+        if let (Some(ref s), Some(profile)) = (result.new_session, caller_profile) {
+            // SAFETY: `s` is a live requested session; `channel` belongs to it.
+            let channel = unsafe { sys::switch_core_session_get_channel(s.as_ptr()) };
+            if !channel.is_null() {
+                let existing = unsafe { sys::switch_channel_get_caller_profile(channel) };
+                if existing.is_null() {
+                    // SAFETY: the clone is allocated on `s`'s pool.
+                    let clone =
+                        unsafe { sys::switch_caller_profile_clone(s.as_ptr(), profile.as_ptr()) };
+                    if !clone.is_null() {
+                        // SAFETY: `clone` belongs to `s`; `channel` is its channel.
+                        unsafe { sys::switch_channel_set_caller_profile(channel, clone) };
+                    }
+                }
+            }
+        }
+
+        let mut handed_over = false;
         if let Some(ref s) = result.new_session
             && !new_session_out.is_null()
         {
             // SAFETY: `new_session_out` is a valid out-param; `s.as_ptr()` is
             // a live session pointer we are handing to FreeSWITCH.
             unsafe { *new_session_out = s.as_ptr() };
-            // FreeSWITCH's `switch_core_session_outgoing_channel` requires the
-            // callback to also hand over the new session's memory pool — a
-            // NULL `*pool_out` makes it refuse the session ("endpoint created
-            // a session without a pool") and the created session leaks.
-            if !pool_out.is_null() {
-                // SAFETY: `pool_out` is a valid out-param; the session is
-                // live, so its pool is a valid non-null pool pointer.
-                unsafe { *pool_out = sys::switch_core_session_get_pool(s.as_ptr()) };
-            }
+            handed_over = true;
         }
-        if !cause_out.is_null() {
-            // SAFETY: `cause_out` is a valid out-param.
-            unsafe { *cause_out = result.cause.raw() };
+        if handed_over {
+            // The out-params are written; release the wrapper's read lock.
+            // Unpublished results keep the guard, whose `Drop` hangs the
+            // session up instead of leaking it.
+            result.publish();
         }
         result
     }));
@@ -1066,32 +1132,71 @@ unsafe impl Sync for EndpointInterfaceRef {}
 /// Creates a new session on the given endpoint interface
 /// (`switch_core_session_request_uuid`).
 ///
-/// Returns the session and its memory pool on success. The pool is owned by
-/// the session; callers normally do not need to manage it.
+/// Returns an owning [`RequestedSession`] on success; the session's memory pool
+/// belongs to the session and is reclaimed with it. The caller is responsible for
+/// it until FreeSWITCH takes over:
 ///
-/// # Safety
+/// - the wrapper holds a session read lock acquired through
+///   `switch_core_session_perform_locate`, so the session cannot be freed while
+///   it is alive; configure it through `RequestedSession`'s delegated methods
+///   (`uuid`, `set_variable`, codec init, …) — it deliberately exposes no bare
+///   `Session`/`Channel`, which are `Copy` and could outlive the wrapper;
+/// - accepted leg: transition out of `CS_NEW` and answer, then
+///   `OutgoingResult::success(requested)` (consumes the wrapper);
+/// - refused leg: `requested.destroy()` (or simply drop the wrapper) — the
+///   session is hung up and FreeSWITCH's state-machine thread destroys it.
 ///
-/// This is a safe wrapper; `endpoint` must be a handle returned by
-/// [`EndpointInterfaceRef::lookup`].
+/// FreeSWITCH does **not** destroy a requested session when an endpoint's
+/// `outgoing_channel` callback returns a non-`SUCCESS` cause, so returning
+/// [`OutgoingResult::refused`] without releasing the session leaks the session and
+/// its memory pool.
 pub fn request_session(
     endpoint: &EndpointInterfaceRef,
     direction: CallDirection,
     flags: OriginateFlag,
-) -> Option<Session> {
+) -> Option<RequestedSession> {
     let mut pool: *mut sys::switch_memory_pool_t = std::ptr::null_mut();
-    // SAFETY: `endpoint.as_ptr()` is a valid endpoint interface pointer;
-    // `pool` is a valid out-param; null UUID lets FreeSWITCH generate one.
+
+    // Generate the UUID ourselves so the read lock is taken through
+    // `switch_core_session_perform_locate`: it looks the session up under
+    // FreeSWITCH's session-table mutex, so a concurrent `uuid_kill` cannot free
+    // the session between `request_uuid` and the lock and hand us a stale pointer.
+    let mut uuid: sys::switch_uuid_t = Default::default();
+    // SAFETY: `switch_uuid_get` fills the stack UUID; no aliasing.
+    unsafe { sys::switch_uuid_get(&mut uuid) };
+    let mut uuid_str = [0 as c_char; (sys::SWITCH_UUID_FORMATTED_LENGTH + 1) as usize];
+    // SAFETY: the buffer is `SWITCH_UUID_FORMATTED_LENGTH + 1` bytes, the size
+    // `switch_uuid_format` requires.
+    unsafe { sys::switch_uuid_format(uuid_str.as_mut_ptr(), &uuid) };
+
+    // SAFETY: `endpoint.as_ptr()` is a valid endpoint interface pointer; `pool`
+    // is a valid out-param; `uuid_str` is a valid C string.
     let session = unsafe {
         sys::switch_core_session_request_uuid(
             endpoint.as_ptr(),
             direction.raw(),
             flags.bits(),
             &mut pool,
-            std::ptr::null(),
+            uuid_str.as_ptr(),
         )
     };
-    // SAFETY: FreeSWITCH returns a live session pointer or null.
-    unsafe { Session::from_raw(session) }
+    if session.is_null() {
+        return None;
+    }
+
+    // SAFETY: locate takes the session-table mutex, looks up the UUID and returns
+    // a read-locked session (or null). It never returns a pointer it could not
+    // lock, so this cannot resurrect a freed session.
+    let locked = unsafe {
+        sys::switch_core_session_perform_locate(
+            uuid_str.as_ptr(),
+            c"fswtch-rs/endpoint.rs".as_ptr(),
+            c"request_session".as_ptr(),
+            line!() as i32,
+        )
+    };
+    let session = unsafe { Session::from_raw(locked) }?;
+    Some(RequestedSession::from_locked(session))
 }
 
 /// Frame buffer size for a synthesized read frame: 4096 bytes covers L16 at

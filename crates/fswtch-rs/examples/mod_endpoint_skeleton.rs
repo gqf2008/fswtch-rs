@@ -1,10 +1,61 @@
 /// Minimal endpoint skeleton: registers an endpoint interface whose `kill_channel` I/O routine
 /// is wired through the safe `EndpointIoRoutines` trait (`EndpointIoBuilder::build::<T>()`), with
-/// every other routine left at its safe default. No `*-sys` types appear in module code.
+/// `outgoing_channel` demonstrating request/refuse ownership of a requested session and every
+/// other routine left at its safe default. No `*-sys` types appear in module code.
 struct SkeletonEndpoint;
 
 impl fswtch_rs::EndpointIoRoutines for SkeletonEndpoint {
     const NAME: &'static str = "fswtch_endpoint_skeleton";
+
+    fn outgoing_channel(
+        _session: Option<&fswtch_rs::Session>,
+        caller_profile: Option<fswtch_rs::CallerProfile>,
+        endpoint: &fswtch_rs::EndpointInterfaceRef,
+        flags: fswtch_rs::OriginateFlag,
+    ) -> fswtch_rs::OutgoingResult {
+        // A requested session is owned by this callback until it is either handed to
+        // FreeSWITCH or destroyed. FreeSWITCH does not clean it up when we refuse.
+        let Some(requested) =
+            fswtch_rs::request_session(endpoint, fswtch_rs::CallDirection::OUTBOUND, flags)
+        else {
+            return fswtch_rs::OutgoingResult::refused();
+        };
+
+        // Configure through the wrapper's delegated methods: it exposes no bare
+        // `Session`/`Channel` (both are `Copy` and could outlive the wrapper). A real
+        // endpoint validates/configures here, then either accepts (consuming the
+        // wrapper) or refuses (dropping also works). This skeleton always refuses;
+        // flip `accept` to exercise the success arm.
+        fswtch_rs::log_info(
+            "mod_endpoint_skeleton",
+            format!("requested session {:?}", requested.uuid()),
+        );
+        let accept = false;
+        if accept {
+            // Clone the originator's caller profile onto the new leg (the
+            // trampoline also does this as a safety net; without a profile
+            // FreeSWITCH's originate crashes when it flips the caller ID).
+            if let Some(profile) = caller_profile.as_ref() {
+                requested.set_caller_profile(profile);
+            }
+            // Mandatory: leave CS_NEW, answer, and let the bridge use this
+            // endpoint's media. Without the CS_INIT transition FreeSWITCH abandons
+            // the call with WRONG_CALL_STATE.
+            requested.set_state(fswtch_rs::ChannelState::INIT);
+            requested.set_audio_flag();
+            if let Err(error) = requested.mark_answered() {
+                fswtch_rs::log_error(
+                    "mod_endpoint_skeleton",
+                    format!("mark_answered failed: {error:?}"),
+                );
+                requested.destroy();
+                return fswtch_rs::OutgoingResult::refused();
+            }
+            return fswtch_rs::OutgoingResult::success(requested);
+        }
+        requested.destroy();
+        fswtch_rs::OutgoingResult::refused()
+    }
 
     fn kill_channel(_session: &fswtch_rs::Session, _sig: i32) -> fswtch_rs::Status {
         fswtch_rs::log_info("mod_endpoint_skeleton", "kill_channel invoked");

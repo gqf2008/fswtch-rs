@@ -19,7 +19,7 @@ workspace** — there is no root package; all crates live under `crates/`:
 - `crates/fswtch-rs-src`: packaged FreeSWITCH headers used by default bundled builds.
 - `crates/fswtch-rs-apm`: safe Rust wrappers over the vendored WebRTC audio-processing C++ (AEC3 / high-pass filter / noise suppressor / AGC2).
 - `crates/fswtch-rs-apm-sys`: raw generated bindings to the vendored WebRTC audio-processing C++.
-- `crates/fswtch-rs-vad`: standalone FireRedVAD-Stream-VAD inference (candle, CPU) — streaming endpoint detection. No FreeSWITCH symbols, no `fswtch-rs`/`fswtch-rs-sys` dependency (unlike `fswtch_rs::Vad`). Reports `SpeechStart`/`SpeechEnd` facts; barge-in judgment is downstream.
+- `crates/fswtch-rs-vad`: standalone FireRedVAD-Stream-VAD inference (candle, CPU) — streaming endpoint detection. No FreeSWITCH symbols, no `fswtch-rs`/`fswtch-rs-sys` dependency (unlike `fswtch_rs::Vad`). Reports `SpeechStarted`/`SpeechEnded` facts; barge-in judgment is downstream.
 - `crates/fswtch-rs-rt`: process-shared tokio runtime built as a `dylib` — every deployable cdylib module shares ONE runtime/worker pool through it (`start`/`stop` are reference-counted).
 
 Deployable endpoint modules built on `fswtch-rs` live **downstream** (in the
@@ -90,7 +90,8 @@ FREESWITCH_LIB_DIR=/usr/lib/freeswitch cargo build
 ## Publishing
 
 The published crates (`fswtch-rs`, `fswtch-rs-sys`, `fswtch-rs-src`, `fswtch-rs-apm`,
-`fswtch-rs-apm-sys`) are released to crates.io in dependency order.
+`fswtch-rs-apm-sys`, `fswtch-rs-vad`, `fswtch-rs-rt`) are released to crates.io in
+dependency order.
 
 ```sh
 cargo publish -p fswtch-rs-src
@@ -98,6 +99,17 @@ cargo publish -p fswtch-rs-sys
 cargo publish -p fswtch-rs
 cargo publish -p fswtch-rs-apm-sys
 cargo publish -p fswtch-rs-apm
+cargo publish -p fswtch-rs-vad
+cargo publish -p fswtch-rs-rt
 ```
 
 Before publishing, run the focused Rust checks.
+
+Downstream crates cannot be `cargo package`-verified until their `0.11.x`
+dependencies are live on crates.io. To pre-verify locally, patch the workspace
+crate into the registry lookup:
+
+```sh
+cargo package -p fswtch-rs-sys --allow-dirty \
+  --config 'patch.crates-io.fswtch-rs-src.path="crates/fswtch-rs-src"'
+```

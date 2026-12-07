@@ -5,7 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 description = "FireRedVAD-Stream-VAD inference crate (candle, CPU) — standalone, no FreeSWITCH symbols"
-readme.workspace = true
+readme = "README.md"
 repository.workspace = true
 
 [dependencies]

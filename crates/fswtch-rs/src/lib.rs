@@ -32,6 +32,7 @@ mod packetizer;
 mod plc;
 mod pool;
 mod regex;
+mod requested;
 mod resample;
 mod rtp;
 mod scheduler;
@@ -109,6 +110,7 @@ pub use packetizer::{BitstreamType, Packetizer};
 pub use plc::Plc;
 pub use pool::*;
 pub use regex::{CaptureCallback, Regex, RegexMatch, is_match, is_match_partial};
+pub use requested::RequestedSession;
 pub use resample::{
     Agc, AgcConfig, DEFAULT_QUALITY, Resample, StreamingResample, calc_buffer_size,
     change_sln_volume, change_sln_volume_granular, char_to_float, float_to_char, float_to_short,

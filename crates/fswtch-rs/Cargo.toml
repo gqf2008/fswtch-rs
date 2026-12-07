@@ -7,12 +7,13 @@ license.workspace = true
 description.workspace = true
 readme.workspace = true
 repository.workspace = true
-# Declared MSRV: `earshot` (a dependency) and the pre-existing `usize::is_multiple_of` in
-# `snap_segments` both require Rust 1.87. Not workspace-inherited since other crates may differ.
-rust-version = "1.87"
+# Declared MSRV: `earshot` (a dependency) and `usize::is_multiple_of` require 1.87;
+# edition-2024 let-chains (e.g. `outgoing_trampoline`) require 1.88.
+# Not workspace-inherited since other crates may differ.
+rust-version = "1.88"
 
 [dependencies]
-fswtch-rs-sys = { version = "0.10.2", path = "../fswtch-rs-sys" }
+fswtch-rs-sys = { version = "0.11.0", path = "../fswtch-rs-sys" }
 rubato = "3"
 wide = "0.7"
 nnnoiseless = { version = "0.5", default-features = false, optional = true }

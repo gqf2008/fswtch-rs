@@ -21,11 +21,11 @@
 //! # Deployment
 //!
 //! The module cdylibs are `dlopen`ed by FreeSWITCH, so the dynamic linker must
-//! be able to resolve `libfswtch_rt` at load time: deploy the dylib next to the
-//! module `.so` files (or into the FreeSWITCH library dir) and make it findable
-//! via rpath / `DYLD_LIBRARY_PATH` (macOS) or `LD_LIBRARY_PATH` / rpath (Linux).
-//! `cargo build` / `cargo test` handle this automatically via the rpath entries
-//! Cargo emits for the target directory.
+//! be able to resolve the dylib (`libfswtch_rs_rt`) at load time: deploy it next
+//! to the module `.so` files (or into the FreeSWITCH library dir) and make it
+//! findable via rpath / `DYLD_LIBRARY_PATH` (macOS) or `LD_LIBRARY_PATH` /
+//! rpath (Linux). Cargo does **not** embed an rpath by default (`rpath` profile
+//! setting is false), so a deployed module needs the loader path set explicitly.
 
 use std::io;
 use std::sync::Mutex;

@@ -9,14 +9,14 @@ readme.workspace = true
 repository.workspace = true
 
 [dependencies]
-fswtch-rs-apm-sys = { version = "0.10.2", path = "../fswtch-rs-apm-sys" }
+fswtch-rs-apm-sys = { version = "0.11.0", path = "../fswtch-rs-apm-sys" }
 
 [dev-dependencies]
 # `mod_aec3` example is a FreeSWITCH cdylib module: it links fswtch-rs (the FreeSWITCH bindings) plus
 # the vendored AEC3 C++ via fswtch-rs-apm-sys. Build/run it where a FreeSWITCH lib is available
 # (FREESWITCH_LIB_DIR / pkg-config); or `cargo check --example mod_aec3` for a headers-only
 # type-check without linking.
-fswtch-rs = { version = "0.10.2", path = "../fswtch-rs" }
+fswtch-rs = { version = "0.11.0", path = "../fswtch-rs" }
 
 [[example]]
 name = "mod_aec3"

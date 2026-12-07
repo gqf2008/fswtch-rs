@@ -17,19 +17,30 @@ several files.
 This is a **virtual workspace** — there is no root package. All crates live
 under `crates/`:
 
-- `fswtch-rs` — safe-ish wrapper API + compile-checked examples (MSRV **1.87**).
+- `fswtch-rs` — safe-ish wrapper API + compile-checked examples (MSRV **1.88**).
 - `fswtch-rs-sys` — raw FreeSWITCH ABI via bindgen (`links = "freeswitch"`).
 - `fswtch-rs-src` — packaged FreeSWITCH headers; the `bundled` build reads these.
 - `fswtch-rs-apm` / `fswtch-rs-apm-sys` — safe + raw wrappers over the vendored
   WebRTC audio-processing C++ (AEC3 / HPF / NS / AGC2).
-- `fswtch-rs-vad` — standalone FireRedVAD-Stream-VAD inference (candle, CPU); no
-  FreeSWITCH symbols.
+- `fswtch-rs-vad` — standalone FireRedVAD **streaming** VAD inference (candle, CPU);
+  no FreeSWITCH symbols; reports `SpeechStarted`/`SpeechEnded` facts only
+  (barge-in judgment is downstream).
 - `fswtch-rs-rt` — process-shared tokio runtime `dylib` shared by deployable modules.
 
+`fswtch-rs-apm` and `fswtch-rs-apm-sys` are workspace members through
+`fswtch-rs`'s path dev-dependency even though the root `[workspace] members`
+list does not name them, so `cargo … --workspace` covers all seven crates.
+
 Deployable endpoint modules built on `fswtch-rs` live **downstream** (e.g. the
-`vox-seat` repo), not in this workspace. `brain/` is a **Python** outbound-ESL
-"brain" (external ASR/LLM/TTS orchestration for the VAD example) — not Rust,
-not part of the cargo workspace.
+`vox-seat` repo), not in this workspace. **Owner rule (from `AGENTS.md`): do not
+touch the sibling `vox-seat` project** — no edits, builds, tests, or git
+operations there.
+
+`brain/` is a **Python** outbound-ESL "brain" (external ASR/LLM/TTS
+orchestration for the VAD endpoint module, which now lives in `vox-seat`; its
+`brain/README.md` reference to `examples/mod_vad_detect.rs` is stale) — not
+Rust, not part of the cargo workspace. `conf/ai_agent_seat.conf.xml` is a
+sample config for that downstream endpoint.
 
 ## Critical: deployable module naming
 
@@ -54,6 +65,16 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets
 ```
 
+CI (`.github/workflows/ci.yml`) runs exactly `cargo fmt --all --check`,
+`cargo check --workspace --all-targets`, and `cargo clippy --workspace
+--all-targets` on ubuntu + macos, and deliberately **does not run `cargo test`**
+(the cdylib examples need a FreeSWITCH import lib to link). Match that gate
+before pushing.
+
+An untracked local `.cargo/config.toml` may redirect `target-dir` outside the
+repo (on the maintainer's machine: `/Volumes/DataExt/tmp/cargo-target/fswtch-rs`),
+so build artifacts are not necessarily under `./target`.
+
 This is a virtual workspace, so bare `cargo build` / `cargo test` / `cargo check`
 (with no `-p`) operate on **all** member crates. The library crates build and
 their tests link cleanly. The cdylib **examples** under `crates/*/examples/`,
@@ -66,6 +87,15 @@ and `--all-targets`.
 Run a single test: `cargo test -p fswtch-rs <name>` (e.g.
 `cargo test -p fswtch-rs resample::tests`). Tests live inline in each
 `crates/fswtch-rs/src/*.rs` module, not in a separate `tests/` dir.
+
+### Features (`fswtch-rs`)
+
+- `bundled` *(default)* — bindings from packaged headers; no system FreeSWITCH.
+- `denoise` *(default)* — RNNoise denoising (`dsp::DenoiseStage`, `nnnoiseless`).
+- `earshot` *(default)* — neural VAD engine (`VadEngine::Earshot`).
+- `live_fs` — tests that call the live FreeSWITCH C API (see below).
+
+`fswtch-rs-vad` has an opt-in `metal` feature (needs the Metal toolchain).
 
 ### `live_fs` feature — common false-failure source
 
@@ -83,10 +113,11 @@ FREESWITCH_LIB_DIR=/usr/lib/freeswitch cargo test -p fswtch-rs --features live_f
 `cargo test --workspace` builds the cdylib examples too, so on a host without a
 linkable FreeSWITCH (e.g. Windows `bundled`) it fails at example **link** time —
 that is expected, not a regression; gate on `cargo check`/`clippy`/`fmt` there.
-`live_fs` tests are marked with `#[cfg_attr(... live_fs ...)]` gating in
+`live_fs` tests are gated with `#[cfg(all(test, feature = "live_fs"))]` in
 `buffer.rs`, `core_db.rs`, `pool.rs`, `plc.rs`, `resample.rs`, `scheduler.rs`,
-`regex.rs`, `rtp.rs`, `status.rs`, `utils.rs`, etc. If `cargo test --workspace`
-fails with link errors, check whether the failing test needs `live_fs`.
+`regex.rs`, `rtp.rs`, `status.rs`, `utils.rs`, `vad.rs`, `video.rs`, etc. If
+`cargo test --workspace` fails with link errors, check whether the failing test
+needs `live_fs`.
 
 ### Incremental false-clean caveat
 
@@ -193,6 +224,46 @@ force-hang-up any still-attached channels before unload so their media
 callbacks don't outlive the cdylib. (The `ai-agent-seat` endpoint that
 demonstrated this pattern now lives downstream in the `vox-seat` repo.)
 
+`request_session` returns an owning `RequestedSession` (not the `Copy` `Session`).
+FreeSWITCH does **not** destroy the requested session when the endpoint's
+`outgoing_channel` returns a non-`SUCCESS` cause, so a refused leg must release it
+with `destroy()` (or by dropping the wrapper); the accepted path passes the
+wrapper itself to `OutgoingResult::success(requested)`, which consumes it.
+
+`RequestedSession` deliberately exposes no `Deref`, no `Channel`, and no
+`into_session()`: `Session`/`Channel` are `Copy`, so a bare handle could outlive
+the wrapper and touch a session FreeSWITCH already freed. Configure through its
+delegated methods (`uuid`, `set_variable`, codec init, caller profile, …).
+
+The wrapper holds a FreeSWITCH session **read lock** for its lifetime, acquired
+through `switch_core_session_perform_locate` after requesting a caller-generated
+UUID (so a concurrent kill cannot free the session before the lock is taken), so
+the session cannot be freed underneath it (FreeSWITCH teardown needs the write
+lock). On refusal, `destroy()`/drop hangs the channel up and lets FreeSWITCH's own
+state-machine thread run teardown (`SSF_DESTROYED`, write lock, destroy); on
+acceptance, `OutgoingResult::success` keeps the read lock until the trampoline has
+published the session, then releases it. Rust never calls
+`switch_core_session_destroy` here.
+
+A synthesized accepted leg must also leave `CS_NEW`
+(`requested.set_state(ChannelState::INIT)`), call `set_audio_flag()`, and
+`mark_answered()` before `OutgoingResult::success(requested)`; otherwise the
+state machine abandons the call with `WRONG_CALL_STATE`.
+
+## Architecture: shared tokio runtime (`fswtch-rs-rt`)
+
+Each Rust module is its own cdylib, and a `static` compiled into a cdylib (or
+into an rlib linked into one) is duplicated per image — every module would
+otherwise build its own tokio runtime. `fswtch-rs-rt` is therefore a **`dylib`**
+whose `RUNTIME` lives in exactly one process-wide image. `start()` is
+reference-counted (first caller creates the runtime, later calls bump the
+counter) and `stop()` shuts it down only when the last module stops, so one
+module's unload cannot tear the runtime out from under another. Deployment:
+keep the dylib (`libfswtch_rs_rt`, from crate `fswtch-rs-rt`) findable next to
+the module `.so` files (rpath / `DYLD_LIBRARY_PATH` / `LD_LIBRARY_PATH`).
+Cargo does **not** embed an rpath for `cargo build` (`profile.*.rpath` defaults
+to false), so a deployed module needs the loader path set explicitly.
+
 ## Architecture: `Send` requirements and DSP state
 
 Since 0.3.0, `MediaBugHandler` and `TaskHandler` are `Send` — the boxed handler
@@ -240,4 +311,15 @@ Publish in dependency order (run focused checks first):
 cargo publish -p fswtch-rs-src
 cargo publish -p fswtch-rs-sys
 cargo publish -p fswtch-rs
+cargo publish -p fswtch-rs-apm-sys
+cargo publish -p fswtch-rs-apm
+cargo publish -p fswtch-rs-vad
+cargo publish -p fswtch-rs-rt
 ```
+
+`fswtch-rs`'s dev-dependency on `fswtch-rs-apm` is deliberately **path-only
+(no `version`)**: `fswtch-rs-apm` dev-depends back on `fswtch-rs`, and giving
+the first one a version makes the two un-publishable — whichever is published
+first fails its verify build resolving the other. Cargo drops path-only dev
+dependencies from the published manifest, which breaks the cycle. Do not "fix"
+this by adding a version.

@@ -5,6 +5,8 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 description = "Process-shared tokio runtime (dylib) for FreeSWITCH Rust modules"
+readme.workspace = true
+repository.workspace = true
 
 [lib]
 crate-type = ["dylib"]

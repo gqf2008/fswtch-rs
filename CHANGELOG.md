@@ -1,0 +1,57 @@
+# Changelog
+
+All notable changes to this workspace.
+
+## 0.11.0
+
+- **`fswtch-rs` (breaking):** `endpoint::request_session` now returns the owning
+  `RequestedSession` instead of a `Copy` `Session`. This fixes the session +
+  memory-pool leak when an endpoint requested a session and then refused the
+  outgoing leg: FreeSWITCH's `switch_core_session_outgoing_channel` returns a
+  non-`SUCCESS` cause without destroying `*new_session`, and
+  `switch_ivr_originate` only logs the failure.
+  - `RequestedSession` holds a session **read lock** for its lifetime, acquired
+    through `switch_core_session_perform_locate` after requesting a
+    caller-generated UUID, so a concurrent `uuid_kill` cannot free the session
+    before the lock is taken. FreeSWITCH teardown needs the write lock and cannot
+    free it afterwards either.
+  - Refusal (`destroy()` or drop) hangs the channel up and lets FreeSWITCH's own
+    state-machine thread run teardown (`SSF_DESTROYED`, write lock, destroy).
+    Rust never calls `switch_core_session_destroy` on a requested session.
+  - Acceptance: `OutgoingResult::success(requested)` consumes the wrapper and
+    keeps the read lock until the trampoline has published the session.
+    `OutgoingResult`'s fields are private; construct with `refused`,
+    `refused_with` or `success`.
+  - A synthesized endpoint must drive the accepted leg before handover:
+    `set_state(ChannelState::INIT)` (mandatory — otherwise FreeSWITCH abandons
+    the call with `WRONG_CALL_STATE`), `set_audio_flag()`, and
+    `mark_answered()`.
+  - `RequestedSession` exposes no `Deref`, no `Channel` and no `into_session()`:
+    `Session`/`Channel` are `Copy`, so a bare handle could outlive the wrapper and
+    touch a freed session. Pre-handover configuration goes through delegated
+    methods (`uuid`, `variable`/`set_variable`, `set_caller_profile`, `set_name`,
+    codec init, sample rates, `set_external_id`, …).
+  - The `outgoing_channel` trampoline no longer writes the result cause into the
+    caller's `cancel_cause` flag (which cancelled accepted legs and stopped
+    originate failover), and no longer writes the donated-pool in-param.
+  - A new leg now always carries a caller profile: `set_caller_profile` clones
+    onto the requested session's pool, and the trampoline clones the originator's
+    profile when the endpoint did not set one. Without this, `originate` crashes
+    dereferencing a NULL profile after an accepted leg.
+
+Migration:
+
+```rust
+// before (0.10.x)
+let session = request_session(&endpoint, CallDirection::OUTBOUND, flags)?;
+// session.channel()?.set_state(ChannelState::INIT);
+OutgoingResult::success(session)
+
+// after (0.11.x)
+let requested = request_session(&endpoint, CallDirection::OUTBOUND, flags)?;
+requested.set_state(ChannelState::INIT);
+requested.set_audio_flag();
+requested.mark_answered()?;
+OutgoingResult::success(requested)
+// refusal instead: requested.destroy(); (or just drop it)
+```
