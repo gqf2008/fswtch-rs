@@ -2,6 +2,19 @@
 
 All notable changes to this workspace.
 
+## 0.11.1
+
+- Give `fswtch-rs-apm` / `fswtch-rs-apm-sys` crate-specific descriptions.
+- Remove the no-op `bundled` feature from `fswtch-rs-apm-sys`; its build script
+  always compiles the vendored AEC3 C++.
+- Use absolute GitHub links in the README so packaged READMEs resolve on
+  crates.io.
+- Silence the Rust 1.99 `fetch_update` deprecation in `fswtch-rs-rt` without
+  raising its MSRV.
+- CI: workspace lib tests (macOS), MSRV 1.88, `cargo package --list` checks, and
+  a tag-triggered release workflow (idempotent: versions already on crates.io
+  are skipped).
+
 ## 0.11.0
 
 - **`fswtch-rs` (breaking):** `endpoint::request_session` now returns the owning

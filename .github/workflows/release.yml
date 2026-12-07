@@ -33,12 +33,23 @@ jobs:
 
       # Requires a CARGO_REGISTRY_TOKEN repository secret. Publishes in
       # dependency order; each `cargo publish` waits for index availability.
+      # Already-published versions are skipped, so re-running a tag (or a tag
+      # pushed after a manual publish) is safe.
       - name: Publish in dependency order
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
         run: |
           set -euo pipefail
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "fswtch-rs") | .version')
           for crate in fswtch-rs-src fswtch-rs-sys fswtch-rs \
                        fswtch-rs-apm-sys fswtch-rs-apm fswtch-rs-vad fswtch-rs-rt; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' \
+              -H 'User-Agent: fswtch-rs-release' \
+              "https://crates.io/api/v1/crates/$crate/$version")
+            if [ "$code" = "200" ]; then
+              echo "$crate $version already published; skipping"
+              continue
+            fi
             cargo publish -p "$crate" --locked
           done
