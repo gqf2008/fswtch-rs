@@ -50,20 +50,19 @@ list(FILTER NS_SRCS EXCLUDE REGEX "_unittest\\.cc$")
 list(FILTER NS_SRCS EXCLUDE REGEX "/\\._")
 
 # Real APM helper translation units (kept verbatim) + the Ooura 128-FFT and the
-# newly-vendored ChannelBuffer container, plus the C wrapper.
+# newly-vendored ChannelBuffer container, plus the C wrappers.
 #
 # The signal_processing QMF (2-band analysis/synthesis) and the resampler are
 # now the real upstream implementations, not shims. `splitting_filter.c` is
 # compiled as C++ (LANGUAGE CXX below) because the local rtc_base/checks.h shim
 # is C++-only; the file itself is valid C++.
 #
-# AGC2 (scalar: fixed digital gain + limiter, adaptive/RNN disabled) — the four
-# leaf translation units of GainController2's scalar path. gain_controller2.cc
-# itself is intentionally NOT compiled (see wrapper/agc2_c_api.cc): its ctor and
-# Process() contain runtime if-blocks referencing the adaptive/RNN classes.
+# AGC2 is the full upstream GainController2 (adaptive digital, input volume
+# controller, RNN VAD); see AGC2_SRCS below.
 set(AEC3_HELPER_SRCS
     wrapper/aec3_c_api.cc
     wrapper/agc2_c_api.cc
+    wrapper/agc2_full_c_api.cc
     wrapper/hpf_c_api.cc
     wrapper/ns_c_api.cc
     common_audio/third_party/ooura/fft_size_128/ooura_fft.cc
@@ -72,10 +71,6 @@ set(AEC3_HELPER_SRCS
     common_audio/audio_util.cc
     common_audio/signal_processing/splitting_filter.c
     common_audio/signal_processing/spl_inl.c
-    common_audio/resampler/push_resampler.cc
-    common_audio/resampler/push_sinc_resampler.cc
-    common_audio/resampler/sinc_resampler.cc
-    rtc_base/memory/aligned_malloc.cc
     modules/audio_processing/audio_buffer.cc
     modules/audio_processing/high_pass_filter.cc
     modules/audio_processing/splitting_filter.cc
@@ -83,13 +78,51 @@ set(AEC3_HELPER_SRCS
     modules/audio_processing/logging/apm_data_dumper.cc
     modules/audio_processing/utility/cascaded_biquad_filter.cc
     api/audio/echo_canceller3_config.cc
-    modules/audio_processing/agc2/gain_applier.cc
-    modules/audio_processing/agc2/limiter.cc
-    modules/audio_processing/agc2/fixed_digital_level_estimator.cc
-    modules/audio_processing/agc2/interpolated_gain_curve.cc
 )
 
-add_library(fswtch_apm STATIC ${AEC3_SRCS} ${NS_SRCS} ${AEC3_HELPER_SRCS})
+# ---------------------------------------------------------------------------
+# Full AGC2: GainController2 with adaptive digital gain, input volume control,
+# saturation protector, clipping predictor, speech level estimator, the full
+# RNN VAD (rnn_vad/), PFFFT, the rnnoise weights and the real resampler that
+# vad_wrapper needs. Only the non-test / non-tool translation units are vendored.
+# ---------------------------------------------------------------------------
+file(GLOB AGC2_SRCS CONFIGURE_DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/modules/audio_processing/agc2/*.cc
+    ${CMAKE_CURRENT_SOURCE_DIR}/modules/audio_processing/agc2/rnn_vad/*.cc
+)
+# vector_math_avx2.cc is added only for x86 below (with AVX2 flags).
+list(FILTER AGC2_SRCS EXCLUDE REGEX "_unittest\.cc$")
+list(FILTER AGC2_SRCS EXCLUDE REGEX "_avx2\.cc$")
+list(FILTER AGC2_SRCS EXCLUDE REGEX "_neon\.cc$")
+list(FILTER AGC2_SRCS EXCLUDE REGEX "test_utils\.cc$")
+list(FILTER AGC2_SRCS EXCLUDE REGEX "rnn_vad_tool\.cc$")
+list(FILTER AGC2_SRCS EXCLUDE REGEX "agc2_testing_common\.cc$")
+list(FILTER AGC2_SRCS EXCLUDE REGEX "compute_interpolated_gain_curve\.cc$")
+list(FILTER AGC2_SRCS EXCLUDE REGEX "limiter_db_gain_curve\.cc$")
+list(FILTER AGC2_SRCS EXCLUDE REGEX "vector_float_frame\.cc$")
+# Exclude macOS AppleDouble resource-fork files (._*) — they match *.cc but are binary.
+list(FILTER AGC2_SRCS EXCLUDE REGEX "/\._")
+list(APPEND AGC2_SRCS
+    modules/audio_processing/gain_controller2.cc
+    modules/audio_processing/utility/pffft_wrapper.cc
+    third_party/pffft/src/pffft.c
+    third_party/rnnoise/src/rnn_vad_weights.cc
+    rtc_base/memory/aligned_malloc.cc
+)
+
+# Real push/sinc resampler (used by vad_wrapper and AudioBuffer). The SSE/AVX2
+# kernels are added only for x86 below.
+file(GLOB RESAMPLER_SRCS CONFIGURE_DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/common_audio/resampler/*.cc
+)
+list(FILTER RESAMPLER_SRCS EXCLUDE REGEX "_unittest\.cc$")
+list(FILTER RESAMPLER_SRCS EXCLUDE REGEX "_sse\.cc$")
+list(FILTER RESAMPLER_SRCS EXCLUDE REGEX "_avx2\.cc$")
+list(FILTER RESAMPLER_SRCS EXCLUDE REGEX "_neon\.cc$")
+list(FILTER RESAMPLER_SRCS EXCLUDE REGEX "sinusoidal_linear_chirp_source\.cc$")
+list(FILTER RESAMPLER_SRCS EXCLUDE REGEX "/\._")
+
+add_library(fswtch_apm STATIC ${AEC3_SRCS} ${NS_SRCS} ${AEC3_HELPER_SRCS} ${AGC2_SRCS} ${RESAMPLER_SRCS})
 
 # `splitting_filter.c` is upstream C, but it includes rtc_base/checks.h, whose
 # local shim is C++-only (namespaces/classes). Compile it as C++ — the source is
@@ -121,6 +154,18 @@ target_compile_definitions(fswtch_apm PRIVATE
 # Release builds get NDEBUG (disables RTC_DCHECK).
 target_compile_definitions(fswtch_apm PRIVATE $<$<CONFIG:Release>:NDEBUG>)
 
+# PFFFT SIMD selection: pffft.c auto-detects SSE (x86/x64) and NEON (ARM64) from
+# compiler macros, so no explicit PFFFT_SIMD_* define is needed on those targets
+# (including MSVC x64 via _M_X64 and MSVC ARM64 via _M_ARM64). MSVC rejects the
+# `#warning` that pffft.c emits on an unrecognised target, so force the scalar
+# path on any other MSVC architecture (e.g. 32-bit ARM). Non-MSVC targets keep
+# the automatic selection (an unrecognised compiler only warns, and the scalar
+# fallback takes over).
+if(MSVC AND NOT CMAKE_SYSTEM_PROCESSOR MATCHES
+   "x86_64|AMD64|amd64|i[3-6]86|x86|X86|arm64|ARM64|aarch64")
+  target_compile_definitions(fswtch_apm PRIVATE PFFFT_SIMD_DISABLE)
+endif()
+
 # ---------------------------------------------------------------------------
 # x86 SIMD kernels + CPU feature detection (x86/x64 only).
 #
@@ -149,12 +194,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64|i[3-6]86|x86|X86")
   endif()
 
   # Ooura 128-FFT SSE2 kernels. SSE2 is baseline on x86-64, so no extra arch flag.
+  # The real sinc resampler SSE kernel is likewise baseline-SSE on x86-64.
   target_sources(fswtch_apm PRIVATE
-      common_audio/third_party/ooura/fft_size_128/ooura_fft_sse2.cc)
-
-  # SincResampler SSE2 convolution kernel. Like Ooura SSE2, no extra flag on
-  # x86-64 (SSE2 is part of the baseline ABI).
-  target_sources(fswtch_apm PRIVATE
+      common_audio/third_party/ooura/fft_size_128/ooura_fft_sse2.cc
       common_audio/resampler/sinc_resampler_sse.cc)
 
   # AEC3 + resampler AVX2 kernels (some also use FMA intrinsics).
@@ -164,6 +206,9 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64|i[3-6]86|x86|X86")
       modules/audio_processing/aec3/matched_filter_avx2.cc
       modules/audio_processing/aec3/adaptive_fir_filter_avx2.cc
       modules/audio_processing/aec3/adaptive_fir_filter_erl_avx2.cc
+      # Full AGC2 RNN VAD AVX2 kernel.
+      modules/audio_processing/agc2/rnn_vad/vector_math_avx2.cc
+      # Real sinc resampler SIMD kernels.
       common_audio/resampler/sinc_resampler_avx2.cc
   )
   target_sources(fswtch_apm PRIVATE ${APM_AVX2_SRCS})

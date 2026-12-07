@@ -30,6 +30,12 @@ inline Histogram* HistogramFactoryGetCounts(absl::string_view /*name*/,
   return nullptr;
 }
 inline void HistogramAdd(Histogram* /*histogram_pointer*/, int /*sample*/) {}
+inline Histogram* HistogramFactoryGetCountsLinear(absl::string_view /*name*/,
+                                                    int /*min*/,
+                                                    int /*max*/,
+                                                    int /*bucket_count*/) {
+  return nullptr;
+}
 }  // namespace metrics
 }  // namespace webrtc
 
