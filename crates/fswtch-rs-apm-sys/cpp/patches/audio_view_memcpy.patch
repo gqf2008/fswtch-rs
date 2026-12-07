@@ -1,0 +1,28 @@
+--- a/cpp/api/audio/audio_view.h
++++ b/cpp/api/audio/audio_view.h
+@@ -12,6 +12,7 @@
+ #define API_AUDIO_AUDIO_VIEW_H_
+ 
+ #include <cstddef>
++#include <cstring>  // fswtch-rs port: libstdc++ needs the declaration for memcpy below
+ #include <iterator>
+ #include <span>
+ #include <variant>
+@@ -110,7 +111,7 @@
+     RTC_DCHECK_EQ(samples_per_channel(), source.samples_per_channel());
+     RTC_DCHECK_GE(data_.size(), source.data().size());
+     const auto data = source.data();
+-    memcpy(&data_[0], &data[0], data.size() * sizeof(U));
++    std::memcpy(&data_[0], &data[0], data.size() * sizeof(U));
+   }
+ 
+   T& operator[](size_t idx) const { return data_[idx]; }
+@@ -304,7 +305,7 @@
+   RTC_DCHECK_EQ(NumChannels(destination), NumChannels(source));
+   RTC_DCHECK_EQ(SamplesPerChannel(destination), SamplesPerChannel(source));
+   RTC_DCHECK_GE(destination.size(), source.size());
+-  memcpy(&destination[0], &source[0],
++  std::memcpy(&destination[0], &source[0],
+          source.size() * sizeof(typename S::value_type));
+ }
+ 
