@@ -179,10 +179,10 @@ provide `FREESWITCH_INCLUDE_DIR` + `FREESWITCH_LIB_DIR` (or pkg-config) for it.
 
 ## Verification
 
-- `cargo test -p fswtch-rs-apm --lib` — 36 unit tests, incl. `cancels_a_real_echo` (a synthetic
+- `cargo test -p fswtch-rs-apm --lib` — 38 unit tests, incl. `cancels_a_real_echo` (a synthetic
   broadband-noise echo is cancelled to **~67 dB ERLE** on aarch64, proving the wrapper feeds
   render/capture in sync), the 32 kHz two-band QMF path, the AEC3/NS/HPF suites, and the
-  full-AGC2 adaptive/IVC/RNN-VAD/determinism/stability tests.
+  full-AGC2 adaptive/IVC/RNN-VAD/determinism/stability/NaN-rejection and 32/48 kHz process tests.
 - `cargo check --example mod_aec3` — type-checks the FreeSWITCH module without linking.
 - The full Docker smoke (above) is the end-to-end gate (pending a running Docker daemon in this
   environment).
