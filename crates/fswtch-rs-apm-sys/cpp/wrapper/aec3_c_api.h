@@ -43,6 +43,74 @@ typedef struct {
     float  erle_max_h;                      /* default 1.5  — ERLE cap, high bands */
 } fswtch_aec3_config_t;
 
+/*
+ * AEC3 v2 tuning config: the v1 fields plus the WebRTC `EchoCanceller3Config::Delay`
+ * estimator knobs. This is a new struct and new entry points, so v1 consumers keep the
+ * original layout and semantics; `fswtch_aec3_create` continues to work unchanged.
+ *
+ * `struct_size` must be at least sizeof(fswtch_aec3_config_v2_t) and `abi_version` must
+ * be FSWTCH_AEC3_CONFIG_V2_ABI_VERSION. Start from fswtch_aec3_default_config_v2() and
+ * override only the fields you need.
+ *
+ * Delay estimator units follow WebRTC exactly:
+ *   default_delay                  blocks (one block is 4 ms at 16 kHz)
+ *   down_sampling_factor           integer
+ *   num_filters                    matched-filter bank width (the search window)
+ *   hysteresis_limit_blocks        blocks
+ *   fixed_capture_delay_samples    samples
+ *   estimate_smoothing             [0, 1]
+ *   candidate_detection_threshold  [0, 1]
+ *   selection_threshold_initial/converged  block counts
+ *
+ * `delay_use_external_delay_estimator` makes AEC3 skip its internal estimator and rely on
+ * fswtch_aec3_set_audio_buffer_delay(); with the default false the internal estimator runs.
+ */
+#define FSWTCH_AEC3_CONFIG_V2_ABI_VERSION 2u
+
+typedef struct {
+    uint32_t struct_size;
+    uint32_t abi_version;
+
+    /* v1 fields, same meaning and order as fswtch_aec3_config_t. */
+    size_t filter_refined_length_blocks;
+    size_t filter_coarse_length_blocks;
+    size_t delay_headroom_samples;
+    float  ep_strength_default_len;
+    float  erle_min;
+    float  erle_max_l;
+    float  erle_max_h;
+
+    /* WebRTC EchoCanceller3Config::Delay. */
+    uint32_t delay_default_delay;
+    uint32_t delay_down_sampling_factor;
+    uint32_t delay_num_filters;
+    uint32_t delay_hysteresis_limit_blocks;
+    uint32_t delay_fixed_capture_delay_samples;
+    float    delay_estimate_smoothing;
+    float    delay_estimate_smoothing_delay_found;
+    float    delay_candidate_detection_threshold;
+    int32_t  delay_selection_threshold_initial;
+    int32_t  delay_selection_threshold_converged;
+    int32_t  delay_use_external_delay_estimator;
+} fswtch_aec3_config_v2_t;
+
+/* Returns FSWTCH_AEC3_CONFIG_V2_ABI_VERSION (currently 2). */
+int32_t fswtch_aec3_config_v2_abi_version(void);
+
+/* Returns a pointer to a static v2 config initialized with the WebRTC AEC3 defaults. */
+const fswtch_aec3_config_v2_t* fswtch_aec3_default_config_v2(void);
+
+/*
+ * Creates an EchoCanceller3 from a v2 config. `config` must be non-NULL and carry a valid
+ * struct_size/abi_version; use fswtch_aec3_default_config_v2() for defaults. Rate and
+ * channel rules are identical to fswtch_aec3_create(). Returns NULL on bad args or
+ * allocation/construction failure.
+ */
+fswtch_aec3_t* fswtch_aec3_create_v2(const fswtch_aec3_config_v2_t* config,
+                                     int32_t sample_rate_hz,
+                                     size_t num_render_channels,
+                                     size_t num_capture_channels);
+
 /* Returns a pointer to a static config initialized with the WebRTC AEC3 defaults. */
 const fswtch_aec3_config_t* fswtch_aec3_default_config(void);
 
@@ -88,7 +156,14 @@ int32_t fswtch_aec3_process_capture(fswtch_aec3_t* aec,
                                     size_t num_channels,
                                     int32_t level_change);
 
-/* Sets an external estimate of the render->capture audio buffer delay, in ms. */
+/*
+ * Sets an external estimate of the render->capture audio buffer delay, in ms.
+ *
+ * This is a hint to AEC3's delay estimator (or the sole delay input when
+ * delay_use_external_delay_estimator is set in fswtch_aec3_config_v2_t). It does not
+ * configure the estimator's search window; tune delay_num_filters /
+ * delay_default_delay for long paths.
+ */
 void fswtch_aec3_set_audio_buffer_delay(fswtch_aec3_t* aec, int32_t delay_ms);
 
 /* Returns 1 if the canceller is actively processing, 0 otherwise. */

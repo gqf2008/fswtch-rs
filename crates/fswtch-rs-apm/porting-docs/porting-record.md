@@ -23,6 +23,12 @@ checking the port + future maintainers tracing the build decisions.
 - The sections below describe the earlier AEC3-only snapshot; keep them as history, but the
   "Functional stubs" and "scalar only" notes no longer apply.
 
+## 0.14.0: AEC3 delay-estimator ABI
+
+The C ABI now has a v2 config (`fswtch_aec3_config_v2_t`) with `struct_size`/`abi_version`
+and the WebRTC `Delay` estimator fields; `fswtch_aec3_create_v2` is the new entry point and
+the v1 struct/create remain byte- and behavior-compatible. Rust `Config` uses v2 internally.
+
 ## Source
 
 - Upstream: official WebRTC (`https://webrtc.googlesource.com/src`), pin `f08981a2`

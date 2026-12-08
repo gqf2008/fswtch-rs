@@ -1,5 +1,6 @@
 #include "aec3_c_api.h"
 
+#include <cmath>
 #include <optional>
 
 #include "common_audio/third_party/ooura/fft_size_128/ooura_fft.h"
@@ -14,21 +15,66 @@
 
 namespace {
 
-// Builds a WebRTC EchoCanceller3Config from the C config struct: start from the
-// WebRTC defaults (default-constructed EchoCanceller3Config), then override only
-// the exposed tuning fields. `cfg` may be NULL (= pure defaults).
-webrtc::EchoCanceller3Config BuildConfig(const fswtch_aec3_config_t* cfg) {
+// Builds a WebRTC EchoCanceller3Config from the v2 C config struct: start from
+// the WebRTC defaults, then override every exposed tuning field.
+webrtc::EchoCanceller3Config BuildConfig(const fswtch_aec3_config_v2_t& cfg) {
   webrtc::EchoCanceller3Config c;  // WebRTC defaults via in-header member initializers.
-  if (cfg) {
-    c.filter.refined.length_blocks = cfg->filter_refined_length_blocks;
-    c.filter.coarse.length_blocks = cfg->filter_coarse_length_blocks;
-    c.delay.delay_headroom_samples = cfg->delay_headroom_samples;
-    c.ep_strength.default_len = cfg->ep_strength_default_len;
-    c.erle.min = cfg->erle_min;
-    c.erle.max_l = cfg->erle_max_l;
-    c.erle.max_h = cfg->erle_max_h;
-  }
+  c.filter.refined.length_blocks = cfg.filter_refined_length_blocks;
+  c.filter.coarse.length_blocks = cfg.filter_coarse_length_blocks;
+  c.delay.delay_headroom_samples = cfg.delay_headroom_samples;
+  c.ep_strength.default_len = cfg.ep_strength_default_len;
+  c.erle.min = cfg.erle_min;
+  c.erle.max_l = cfg.erle_max_l;
+  c.erle.max_h = cfg.erle_max_h;
+  c.delay.default_delay = cfg.delay_default_delay;
+  c.delay.down_sampling_factor = cfg.delay_down_sampling_factor;
+  c.delay.num_filters = cfg.delay_num_filters;
+  c.delay.hysteresis_limit_blocks = cfg.delay_hysteresis_limit_blocks;
+  c.delay.fixed_capture_delay_samples = cfg.delay_fixed_capture_delay_samples;
+  c.delay.delay_estimate_smoothing = cfg.delay_estimate_smoothing;
+  c.delay.delay_estimate_smoothing_delay_found =
+      cfg.delay_estimate_smoothing_delay_found;
+  c.delay.delay_candidate_detection_threshold =
+      cfg.delay_candidate_detection_threshold;
+  c.delay.delay_selection_thresholds.initial =
+      cfg.delay_selection_threshold_initial;
+  c.delay.delay_selection_thresholds.converged =
+      cfg.delay_selection_threshold_converged;
+  c.delay.use_external_delay_estimator =
+      cfg.delay_use_external_delay_estimator != 0;
   return c;
+}
+
+bool IsValidV2(const fswtch_aec3_config_v2_t& c) {
+  if (c.struct_size < sizeof(fswtch_aec3_config_v2_t)) return false;
+  if (c.abi_version != FSWTCH_AEC3_CONFIG_V2_ABI_VERSION) return false;
+  if (!std::isfinite(c.ep_strength_default_len) ||
+      !std::isfinite(c.erle_min) || !std::isfinite(c.erle_max_l) ||
+      !std::isfinite(c.erle_max_h) ||
+      !std::isfinite(c.delay_estimate_smoothing) ||
+      !std::isfinite(c.delay_estimate_smoothing_delay_found) ||
+      !std::isfinite(c.delay_candidate_detection_threshold)) {
+    return false;
+  }
+  // Reject values that would make the estimator allocate unbounded state or
+  // divide by zero. The defaults are all far below these caps.
+  if (c.delay_down_sampling_factor == 0 || c.delay_num_filters == 0 ||
+      c.delay_down_sampling_factor > 64 || c.delay_num_filters > 256 ||
+      c.delay_default_delay > 10000 ||
+      c.delay_hysteresis_limit_blocks > 1000) {
+    return false;
+  }
+  if (c.delay_estimate_smoothing < 0.0f ||
+      c.delay_estimate_smoothing > 1.0f ||
+      c.delay_estimate_smoothing_delay_found < 0.0f ||
+      c.delay_estimate_smoothing_delay_found > 1.0f ||
+      c.delay_candidate_detection_threshold < 0.0f ||
+      c.delay_candidate_detection_threshold > 1.0f ||
+      c.delay_selection_threshold_initial < 0 ||
+      c.delay_selection_threshold_converged < 0) {
+    return false;
+  }
+  return true;
 }
 
 // One EchoCanceller3 instance plus the reusable render/capture AudioBuffers it
@@ -50,7 +96,7 @@ struct Aec3Handle {
   Aec3Handle(int sample_rate_hz,
              size_t num_render_channels,
              size_t num_capture_channels,
-             const fswtch_aec3_config_t* cfg)
+             const fswtch_aec3_config_v2_t& cfg)
       : field_trials_(),
         env_(field_trials_),
         config_(BuildConfig(cfg)),
@@ -106,10 +152,12 @@ const fswtch_aec3_config_t* fswtch_aec3_default_config(void) {
   return &defaults;
 }
 
-fswtch_aec3_t* fswtch_aec3_create(const fswtch_aec3_config_t* config,
-                                  int32_t sample_rate_hz,
-                                  size_t num_render_channels,
-                                  size_t num_capture_channels) {
+namespace {
+
+fswtch_aec3_t* CreateImpl(const fswtch_aec3_config_v2_t& config,
+                          int32_t sample_rate_hz,
+                          size_t num_render_channels,
+                          size_t num_capture_channels) {
   // Only WebRTC's full-band rates are valid: AudioBuffer derives its band
   // count from rate/100 frames while AEC3 uses NumBandsForRate(rate) =
   // rate/16000, so any other rate (e.g. 8000 -> 0 bands, 44100 -> 2 vs 1)
@@ -119,15 +167,75 @@ fswtch_aec3_t* fswtch_aec3_create(const fswtch_aec3_config_t* config,
     return nullptr;
   if (num_render_channels == 0 || num_capture_channels == 0)
     return nullptr;
-  if (config == nullptr)
-    config = fswtch_aec3_default_config();
   try {
     auto* h = new Aec3Handle(static_cast<int>(sample_rate_hz),
-                            num_render_channels, num_capture_channels, config);
+                             num_render_channels, num_capture_channels, config);
     return reinterpret_cast<fswtch_aec3_t*>(h);
   } catch (...) {
     return nullptr;
   }
+}
+
+}  // namespace
+
+int32_t fswtch_aec3_config_v2_abi_version(void) {
+  return static_cast<int32_t>(FSWTCH_AEC3_CONFIG_V2_ABI_VERSION);
+}
+
+const fswtch_aec3_config_v2_t* fswtch_aec3_default_config_v2(void) {
+  static const fswtch_aec3_config_v2_t defaults = {
+      sizeof(fswtch_aec3_config_v2_t),
+      FSWTCH_AEC3_CONFIG_V2_ABI_VERSION,
+      13,     // filter_refined_length_blocks
+      13,     // filter_coarse_length_blocks
+      32,     // delay_headroom_samples
+      0.83f,  // ep_strength.default_len
+      1.0f,   // erle.min
+      4.0f,   // erle.max_l
+      1.5f,   // erle.max_h
+      5,      // delay.default_delay (blocks)
+      4,      // delay.down_sampling_factor
+      5,      // delay.num_filters
+      1,      // delay.hysteresis_limit_blocks
+      0,      // delay.fixed_capture_delay_samples
+      0.7f,   // delay.delay_estimate_smoothing
+      0.7f,   // delay.delay_estimate_smoothing_delay_found
+      0.2f,   // delay.delay_candidate_detection_threshold
+      5,      // delay.delay_selection_thresholds.initial
+      20,     // delay.delay_selection_thresholds.converged
+      0,      // delay.use_external_delay_estimator
+  };
+  return &defaults;
+}
+
+fswtch_aec3_t* fswtch_aec3_create_v2(const fswtch_aec3_config_v2_t* config,
+                                     int32_t sample_rate_hz,
+                                     size_t num_render_channels,
+                                     size_t num_capture_channels) {
+  if (config == nullptr || !IsValidV2(*config)) return nullptr;
+  return CreateImpl(*config, sample_rate_hz, num_render_channels,
+                    num_capture_channels);
+}
+
+fswtch_aec3_t* fswtch_aec3_create(const fswtch_aec3_config_t* config,
+                                  int32_t sample_rate_hz,
+                                  size_t num_render_channels,
+                                  size_t num_capture_channels) {
+  // Keep the v1 ABI: start from the v2 defaults and copy the seven v1 fields.
+  // Both entry points then share one construction path, so a NULL v1 config and
+  // a v2 default config produce identical DSP state.
+  fswtch_aec3_config_v2_t cfg = *fswtch_aec3_default_config_v2();
+  if (config) {
+    cfg.filter_refined_length_blocks = config->filter_refined_length_blocks;
+    cfg.filter_coarse_length_blocks = config->filter_coarse_length_blocks;
+    cfg.delay_headroom_samples = config->delay_headroom_samples;
+    cfg.ep_strength_default_len = config->ep_strength_default_len;
+    cfg.erle_min = config->erle_min;
+    cfg.erle_max_l = config->erle_max_l;
+    cfg.erle_max_h = config->erle_max_h;
+  }
+  return fswtch_aec3_create_v2(&cfg, sample_rate_hz, num_render_channels,
+                               num_capture_channels);
 }
 
 void fswtch_aec3_destroy(fswtch_aec3_t* aec) {
