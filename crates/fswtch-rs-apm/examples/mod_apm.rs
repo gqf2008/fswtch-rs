@@ -7,8 +7,9 @@
 //!   link + run in-process (the Docker/local smoke checks `"apm ok"`).
 //! - `fswtch_apm` dialplan application: attaches a media bug (`WRITE_STREAM` = far-end render,
 //!   `READ_REPLACE` = near-end capture). Per 10 ms tick: render → AEC3.analyze_render; capture →
-//!   HPF → AEC3.process_capture → NS → AGC2. 20 ms SLIN frames are split into two 10 ms ticks;
-//!   any error / unsupported rate falls through to passthrough so a call is never crashed.
+//!   AGC2.analyze → HPF → AEC3.process_capture → NS → AGC2.process. 20 ms SLIN frames are split
+//!   into two 10 ms ticks; any error / unsupported rate falls through to passthrough so a call is
+//!   never crashed.
 //!
 //! In the media path AGC2 is the full `Agc2` (input-volume controller + adaptive digital gain
 //! with the internal RNN VAD). The smoke uses the default AGC2 config (limiter only) so its ERLE
@@ -71,12 +72,13 @@ impl ApmState {
     }
 
     /// Lazily creates the four modules at the first frame's rate/channels. Returns `false` (→
-    /// passthrough) for unsupported rates or a mid-call rate change. The rate gate is bounded by
-    /// AEC3 — the strictest member (`EchoCanceller3::new` rejects 8 kHz): admitting 8 kHz (G.711)
-    /// would fail the whole tuple and retry the four allocations + log on EVERY frame. A creation
-    /// failure is latched (`failed`) for the same reason.
+    /// passthrough) for unsupported formats or a mid-call format change. The gate is bounded by
+    /// AEC3 for rate (`EchoCanceller3::new` rejects 8 kHz) and by AGC2 for channels (1-2):
+    /// admitting an unsupported format would fail the whole tuple and retry the allocations + log
+    /// on EVERY frame. Only creation failures are latched (`failed`); an unsupported format is
+    /// rejected up front so a later valid frame can still initialize the chain.
     fn ensure(&mut self, rate: i32, channels: usize) -> bool {
-        if self.failed || !matches!(rate, 16000 | 48000) || channels == 0 {
+        if self.failed || !matches!(rate, 16000 | 48000) || channels == 0 || channels > 2 {
             return false;
         }
         if self.aec.is_some() {

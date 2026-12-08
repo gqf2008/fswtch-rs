@@ -16,8 +16,10 @@ as an FFI bridge and wrapped in the `fswtch-rs` FFI style (`NonNull` + `Drop` + 
 | `fswtch-rs-apm-sys` | Builds the vendored WebRTC C++ (`crates/fswtch-rs-apm-sys/cpp/`) via CMake into `libfswtch_apm.a`, runs `bindgen` on the thin C ABIs in `cpp/wrapper/`, and links the C++ runtime. Raw `extern "C"` bindings live here. |
 | `fswtch-rs-apm` | Safe, owned wrappers ([`EchoCanceller3`], [`NoiseSuppressor`], [`HighPassFilter`], [`GainController2`], and the full [`Agc2`]) over the raw ABIs. This is the crate to depend on. |
 
-On x86/x64 the build compiles the upstream AVX2/SSE2 kernels with runtime CPU dispatch; on
-aarch64 it stays on the portable scalar paths. The two-band QMF (32 kHz) and the
+On x86/x64 the build compiles the upstream AVX2/SSE2 kernels with runtime CPU dispatch. On
+aarch64 the WebRTC DSP kernels stay on the portable scalar paths (no WebRTC NEON kernels are
+vendored), while pffft — used by the full-AGC2 RNN VAD — auto-selects its own NEON path. The
+two-band QMF (32 kHz) and the
 `PushResampler`/`SincResampler` are the real upstream implementations, not stubs. The neural
 residual echo estimator is not vendored (AEC3 receives `nullptr` and uses the traditional
 residual-echo path).
@@ -66,6 +68,9 @@ the FFI boundary (the C ABI only sees a raw pointer).
 `Exception` (a C++ exception crossed the FFI boundary), `CreateFailed`, and `Unknown(code)`.
 The C ABI's status codes (`0`/`1`/`2`/`-1`) map onto these.
 
+[`Agc2Error`](crate::Agc2Error) covers the full-AGC2 C ABI: `NullArg`, `UnsupportedRate`,
+`InvalidFrameLength`, `InvalidChannels`, `InvalidConfig`, `Exception`, and `Unknown(code)`.
+
 ## Tuning (`Config`)
 
 [`Config`] mirrors the high-frequency knobs of WebRTC's `EchoCanceller3Config`; all other fields
@@ -112,8 +117,9 @@ let mut agc = Agc2::new(&cfg)?;
 // Per 10 ms tick:
 agc.analyze(applied_input_volume, &frame)?;       // clipping prediction / input-volume analysis
 agc.process(input_volume_changed, &mut frame)?;   // adaptive + fixed gain + limiter, in place
-if let Some(volume) = agc.recommended_input_volume() {
-    // Apply at the audio HAL / mixer.
+if let Some(volume) = agc.recommended_input_volume().filter(|&v| v > 0) {
+    // Apply at the audio HAL / mixer. `Some(0)` is the controller's
+    // "no applied volume" sentinel (what `analyze(0, …)` yields), not a mute.
 }
 # Ok::<(), fswtch_rs_apm::Agc2Error>(())
 ```
@@ -121,7 +127,9 @@ if let Some(volume) = agc.recommended_input_volume() {
 - Frames are interleaved `i16`, exactly `sample_rate_hz / 100` samples per channel (10 ms).
 - Rates: 16/32/48 kHz; 1 or 2 channels. `Agc2` is `!Send` / `!Sync`; serialize calls per handle.
 - `recommended_input_volume()` returns `Some` after processing when the input-volume controller
-  is enabled and has produced a recommendation.
+  is enabled and has produced a recommendation. A recommendation of `0` means "no applied
+  volume" (what `analyze(0, …)` yields from the second frame on; the first `process` may report
+  the one-time startup minimum); only apply a recommendation greater than zero.
 - `set_fixed_gain_db` and `set_capture_output_used` update runtime state without recreating the
   controller.
 
@@ -132,14 +140,13 @@ The `mod_aec3` example (`crates/fswtch-rs-apm/examples/mod_aec3.rs`) is a loadab
 
 - **`fswtch_aec3_smoke` API** — runs the real AEC3 on a synthetic echo in-process and prints
   `aec3 ok rate=16000 erle=<dB>`. Proves the module loads + the AEC3 C++ links/runs inside the
-  FreeSWITCH process. (Asserted by the Docker smoke.)
+  FreeSWITCH process. (Asserted by the in-process smoke and the live loopback run.)
 - **`fswtch_aec3` dialplan application** — attaches a media bug (`WRITE_STREAM` = render,
   `READ_REPLACE` = capture), splits 20 ms SLIN into 10 ms AEC3 ticks, and writes the de-echoed
   capture back. Lazily creates the canceller at the first frame's rate; any error or unsupported
   rate falls through to passthrough so a call is never crashed.
 
-Build it where a FreeSWITCH lib is available (`FREESWITCH_LIB_DIR` / pkg-config, or the Docker
-smoke image):
+Build it where a FreeSWITCH lib is available (`FREESWITCH_LIB_DIR` / pkg-config):
 
 ```sh
 FREESWITCH_INCLUDE_DIR=/usr/include/freeswitch \
@@ -167,7 +174,8 @@ provide `FREESWITCH_INCLUDE_DIR` + `FREESWITCH_LIB_DIR` (or pkg-config) for it.
 ## Known limitations
 
 - **SIMD** — x86/x64 compiles the upstream AVX2/SSE2 AEC3, AGC2 RNN-VAD and resampler kernels
-  with runtime dispatch; aarch64 stays on the portable scalar paths (no NEON kernels vendored).
+  with runtime dispatch. On aarch64 the WebRTC DSP kernels are the portable scalar paths (no
+  WebRTC NEON kernels are vendored); pffft, used by the AGC2 RNN VAD, uses its own NEON path.
 - **Neural residual echo estimator disabled** — the constructor receives `nullptr`, selecting the
   traditional residual-echo-estimator path (no protobuf / model runtime needed).
 - **`EchoCanceller3` accepts 16/48 kHz only** — the real 32 kHz QMF path is vendored and tested
@@ -184,8 +192,9 @@ provide `FREESWITCH_INCLUDE_DIR` + `FREESWITCH_LIB_DIR` (or pkg-config) for it.
   render/capture in sync), the 32 kHz two-band QMF path, the AEC3/NS/HPF suites, and the
   full-AGC2 adaptive/IVC/RNN-VAD/determinism/stability/NaN-rejection and 32/48 kHz process tests.
 - `cargo check --example mod_aec3` — type-checks the FreeSWITCH module without linking.
-- The full Docker smoke (above) is the end-to-end gate (pending a running Docker daemon in this
-  environment).
+- A live loopback media-path run (loopback bridge with active playback; see the repo trail
+  learning on live media-bug validation) is the end-to-end gate. The in-process smokes above
+  cover the chain per call; no Docker infrastructure is required.
 
 See `porting-docs/porting-record.md` for the FFI/shim strategy, vendored-file manifest, and the
 key build decisions (C++20, `WEBRTC_APM_DEBUG_DUMP=0`, the split/merge guard fix, etc.).

@@ -101,7 +101,7 @@ list(FILTER AGC2_SRCS EXCLUDE REGEX "compute_interpolated_gain_curve\.cc$")
 list(FILTER AGC2_SRCS EXCLUDE REGEX "limiter_db_gain_curve\.cc$")
 list(FILTER AGC2_SRCS EXCLUDE REGEX "vector_float_frame\.cc$")
 # Exclude macOS AppleDouble resource-fork files (._*) — they match *.cc but are binary.
-list(FILTER AGC2_SRCS EXCLUDE REGEX "/\._")
+list(FILTER AGC2_SRCS EXCLUDE REGEX "/\\._")
 list(APPEND AGC2_SRCS
     modules/audio_processing/gain_controller2.cc
     modules/audio_processing/utility/pffft_wrapper.cc
@@ -120,7 +120,7 @@ list(FILTER RESAMPLER_SRCS EXCLUDE REGEX "_sse\.cc$")
 list(FILTER RESAMPLER_SRCS EXCLUDE REGEX "_avx2\.cc$")
 list(FILTER RESAMPLER_SRCS EXCLUDE REGEX "_neon\.cc$")
 list(FILTER RESAMPLER_SRCS EXCLUDE REGEX "sinusoidal_linear_chirp_source\.cc$")
-list(FILTER RESAMPLER_SRCS EXCLUDE REGEX "/\._")
+list(FILTER RESAMPLER_SRCS EXCLUDE REGEX "/\\._")
 
 add_library(fswtch_apm STATIC ${AEC3_SRCS} ${NS_SRCS} ${AEC3_HELPER_SRCS} ${AGC2_SRCS} ${RESAMPLER_SRCS})
 

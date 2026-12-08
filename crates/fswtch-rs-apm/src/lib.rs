@@ -13,7 +13,8 @@
 pub(crate) use fswtch_rs_apm_sys as sys;
 
 mod aec3;
-/// Shared error type (alias of [`Aec3Error`](crate::aec3::Aec3Error)) used by every module.
+/// Shared error type used by the AEC3, NS, HPF and legacy AGC2-stage modules; the full [`Agc2`]
+/// wrapper reports [`Agc2Error`] instead.
 pub use aec3::Aec3Error as Error;
 pub(crate) use aec3::check;
 pub use aec3::*;

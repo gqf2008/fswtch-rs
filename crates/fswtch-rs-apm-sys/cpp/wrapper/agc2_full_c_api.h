@@ -25,8 +25,11 @@ enum {
 };
 
 /* Full AGC2 configuration. All "enable" fields are booleans (non-zero = true).
- * `fixed_digital_gain_db` must be in [0, 50); the adaptive fields are validated
- * only when `enable_digital_adaptive` is set. */
+ * `fixed_digital_gain_db` must be in [0, 50). Tuning ranges are validated
+ * unconditionally (the adaptive-digital bounds like upstream GainController2,
+ * plus the input-volume-controller ranges), even when the matching `enable`
+ * flag is off; start from fswtch_agc2_full_config_default() and override
+ * individual fields. */
 typedef struct fswtch_agc2_full_config {
   int32_t sample_rate_hz; /* 16000, 32000 or 48000                        */
   int32_t num_channels;   /* 1 or 2                                       */
@@ -51,7 +54,7 @@ typedef struct fswtch_agc2_full_config {
   float max_gain_db;
   float initial_gain_db;
   float max_gain_change_db_per_second;
-  float max_output_noise_level_dbfs;
+  float max_output_noise_level_dbfs; /* in [-90, 0]                      */
 
   /* Fixed digital gain (limiter input gain), dB in [0, 50). */
   float fixed_digital_gain_db;
@@ -76,8 +79,14 @@ void fswtch_agc2_full_destroy(fswtch_agc2_full_t* handle);
  * runs GainController2::Analyze. `interleaved` must hold
  * `frames * num_channels` samples. `frames` is the number of samples per
  * channel and must equal sample_rate_hz / 100. `applied_input_volume` is in [0, 255];
- * pass 0 when unknown. Call this before `fswtch_agc2_full_process` for the same
- * frame to enable clipping prediction / input-volume analysis. */
+ * pass 0 when unknown — upstream treats 0 as "no applied volume", which
+ * suspends input-volume updates (clipping prediction still runs and
+ * fswtch_agc2_full_recommended_input_volume then reports 0 after the first
+ * processed frame). Call this before
+ * `fswtch_agc2_full_process` for the same frame to enable clipping prediction /
+ * input-volume analysis. When the controller was created with the input-volume
+ * controller disabled, this is a no-op (GainController2::Analyze only drives
+ * that controller). */
 int32_t fswtch_agc2_full_analyze(fswtch_agc2_full_t* handle,
                                  int32_t applied_input_volume,
                                  const int16_t* interleaved,

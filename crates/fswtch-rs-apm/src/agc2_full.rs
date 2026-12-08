@@ -117,12 +117,14 @@ impl Agc2Config {
     /// Returns [`Agc2Error::UnsupportedRate`] unless the rate is 16000, 32000 or 48000, and
     /// [`Agc2Error::InvalidChannels`] unless the channel count is 1 or 2.
     pub fn new(sample_rate_hz: i32, num_channels: usize) -> Agc2Result<Self> {
+        // Reject before the `as i32` cast: a huge `usize` would otherwise wrap
+        // into a different, apparently valid channel count.
+        let num_channels = i32::try_from(num_channels).map_err(|_| Agc2Error::InvalidChannels)?;
         let mut raw = sys::fswtch_agc2_full_config_t::default();
         // SAFETY: `&mut raw` is a valid, writable `fswtch_agc2_full_config_t` for the duration of
         // the call; the function only writes into it and reads by-value primitives.
-        let status = unsafe {
-            sys::fswtch_agc2_full_config_default(&mut raw, sample_rate_hz, num_channels as i32)
-        };
+        let status =
+            unsafe { sys::fswtch_agc2_full_config_default(&mut raw, sample_rate_hz, num_channels) };
         if status != 0 {
             return Err(error_from_code(status));
         }
@@ -154,7 +156,9 @@ impl Agc2Config {
 
     /// Sets the channel count (1 or 2). Validated when passed to [`Agc2::new`].
     pub fn num_channels(mut self, num_channels: usize) -> Self {
-        self.raw.num_channels = num_channels as i32;
+        // Out-of-range values must not wrap into a valid count; map them to a
+        // sentinel that `validate`/the C ABI rejects.
+        self.raw.num_channels = i32::try_from(num_channels).unwrap_or(i32::MAX);
         self
     }
 
@@ -323,8 +327,14 @@ impl Agc2 {
     ///
     /// `frame` must contain exactly `sample_rate_hz / 100 * num_channels` samples (160 / 320 /
     /// 480 per channel at 16 / 32 / 48 kHz); a 20 ms frame is rejected before reaching the C ABI.
-    /// `applied_input_volume` is the volume currently applied by the caller, in `[0, 255]`
-    /// (pass 0 when unknown). The C ABI clamps out-of-range values.
+    /// `applied_input_volume` is the volume currently applied by the caller, in `[0, 255]`.
+    /// Pass 0 when the applied volume is unknown or no analog volume is applied: upstream treats
+    /// 0 as "no applied volume", so the input-volume controller suspends its updates and
+    /// [`recommended_input_volume`](Self::recommended_input_volume) reports `Some(0)` from the
+    /// second processed frame on (the first `process` may report the one-time startup minimum).
+    /// When the controller was created with the input-volume controller disabled, this call is
+    /// a no-op.
+    /// The C ABI clamps out-of-range values.
     pub fn analyze(&mut self, applied_input_volume: i32, frame: &[i16]) -> Agc2Result<()> {
         if frame.len() != self.expected_frame_len() {
             return Err(Agc2Error::InvalidFrameLength);
@@ -368,6 +378,10 @@ impl Agc2 {
     /// The input volume recommended by the controller, or `None` when no recommendation is
     /// available (including when the input volume controller is disabled, or on an internal
     /// error). Values are in the same `[0, 255]` scale as `analyze`'s `applied_input_volume`.
+    ///
+    /// `Some(0)` is the controller's "no applied volume" sentinel (it is what `analyze(0, …)`
+    /// yields from the second processed frame on; the first `process` may report the startup
+    /// minimum). Do not apply it as a mute; only apply a recommendation greater than zero.
     pub fn recommended_input_volume(&self) -> Option<i32> {
         let mut out = 0_i32;
         // SAFETY: `self.raw` is live; `&mut out` is a valid writable `int32_t` for the call. The
@@ -505,6 +519,12 @@ mod tests {
             Agc2Config::new(16_000, 3).unwrap_err(),
             Agc2Error::InvalidChannels
         );
+        // A channel count wider than `i32` must not wrap into a valid count.
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            Agc2Config::new(16_000, (1usize << 32) + 2).unwrap_err(),
+            Agc2Error::InvalidChannels
+        );
         // A builder that invalidates the config must be caught by `Agc2::new` as well.
         let bad = Agc2Config::new(16_000, 1).unwrap().sample_rate_hz(22_050);
         assert_eq!(Agc2::new(&bad).unwrap_err(), Agc2Error::UnsupportedRate);
@@ -594,9 +614,11 @@ mod tests {
         assert_eq!(agc.recommended_input_volume(), None);
 
         // Feed 3 s of a speech-like signal; the controller updates every 100 frames by default.
+        // A non-zero applied volume is required: 0 is the "no applied volume" sentinel and
+        // would suppress every recommendation (the test would then only observe Some(0)).
         for f in 0..300 {
             let frame = speech_like_frame(f * FRAME, 800.0, RATE, FRAME);
-            agc.analyze(0, &frame).expect("analyze");
+            agc.analyze(100, &frame).expect("analyze");
             let mut frame = frame;
             agc.process(false, &mut frame).expect("process");
         }
@@ -607,8 +629,8 @@ mod tests {
         );
         if let Some(v) = volume {
             assert!(
-                (0..=255).contains(&v),
-                "recommended volume out of range: {v}"
+                (1..=255).contains(&v),
+                "recommended volume out of range (0 means no applied volume): {v}"
             );
         }
     }
@@ -677,6 +699,12 @@ mod tests {
                 .unwrap()
                 .input_volume_controller(true)
                 .clipped_ratio_threshold(f32::NAN),
+            // A finite but huge initial gain would overflow DbToRatio to +inf
+            // and turn zero samples into NaN before the limiter.
+            Agc2Config::new(16_000, 1)
+                .unwrap()
+                .adaptive_digital(true)
+                .initial_gain_db(1e30),
         ];
         for config in cases {
             assert!(
@@ -684,6 +712,15 @@ mod tests {
                 "non-finite tuning was accepted"
             );
         }
+        // Below the adaptive output-noise floor that upstream only RTC_DCHECKs.
+        let too_quiet = Agc2Config::new(16_000, 1)
+            .unwrap()
+            .adaptive_digital(true)
+            .max_output_noise_level_dbfs(-100.0);
+        assert!(matches!(
+            Agc2::new(&too_quiet),
+            Err(Agc2Error::InvalidConfig)
+        ));
     }
 
     #[test]

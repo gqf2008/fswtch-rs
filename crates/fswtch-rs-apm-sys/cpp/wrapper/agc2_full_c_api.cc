@@ -33,7 +33,9 @@ struct Agc2FullHandle {
   webrtc::GainController2 gc2_;
   webrtc::StreamConfig cfg_;
   const int sample_rate_hz_;
-  const size_t num_channels_;
+  // GainController2::Analyze() only drives the input-volume controller, so the
+  // wrapper can skip the frame copy when that controller is disabled.
+  const bool input_volume_controller_enabled_;
 
   Agc2FullHandle(const fswtch_agc2_full_config_t& c,
                  const Agc2Config& config,
@@ -54,14 +56,16 @@ struct Agc2FullHandle {
              /*use_internal_vad=*/true),
         cfg_(c.sample_rate_hz, static_cast<size_t>(c.num_channels)),
         sample_rate_hz_(c.sample_rate_hz),
-        num_channels_(static_cast<size_t>(c.num_channels)) {}
+        input_volume_controller_enabled_(
+            c.enable_input_volume_controller != 0) {}
 };
 
 Agc2Config MakeAgc2Config(const fswtch_agc2_full_config_t& c) {
   Agc2Config config;
-  config.enabled = c.enable_input_volume_controller != 0 ||
-                   c.enable_digital_adaptive != 0 ||
-                   c.fixed_digital_gain_db != 0.0f;
+  // This wrapper constructs and drives GainController2 directly, so the
+  // controller is always live. The master `enabled` bit is only consulted by
+  // the (unbuilt) webrtc::AudioProcessing runtime; set it to reflect that.
+  config.enabled = true;
   config.input_volume_controller.enabled =
       c.enable_input_volume_controller != 0;
   config.adaptive_digital.enabled = c.enable_digital_adaptive != 0;
@@ -106,18 +110,22 @@ bool AllFinite(const fswtch_agc2_full_config_t& c) {
          std::isfinite(c.fixed_digital_gain_db);
 }
 
-// Matches GainController2::Validate() (which checks the adaptive fields
-// unconditionally) plus the input-volume-controller ranges that upstream only
-// enforces with RTC_DCHECK (compiled out in Release).
+// Reuses upstream GainController2::Validate() for the fixed-gain and
+// adaptive-digital bounds, then adds the checks upstream only enforces with
+// RTC_DCHECK (compiled out in Release): the adaptive output-noise floor and the
+// input-volume-controller ranges.
 bool IsValidConfig(const fswtch_agc2_full_config_t& c) {
   if (!AllFinite(c)) return false;
-  if (c.fixed_digital_gain_db < 0.0f || c.fixed_digital_gain_db >= 50.0f) {
+  if (!webrtc::GainController2::Validate(MakeAgc2Config(c))) return false;
+  if (c.max_output_noise_level_dbfs < -90.0f) {
     return false;
   }
-  if (c.headroom_db < 0.0f || c.max_gain_db <= 0.0f ||
-      c.initial_gain_db < 0.0f ||
-      c.max_gain_change_db_per_second <= 0.0f ||
-      c.max_output_noise_level_dbfs > 0.0f) {
+  // GainApplier is seeded with DbToRatio(initial_gain_db). A huge finite value
+  // overflows that ratio to +inf (and overflows samples around 680 dB), so
+  // inf/NaN reaches the float -> int16 conversion as undefined behaviour.
+  // Keep the initial gain far below that.
+  constexpr float kMaxInitialGainDb = 300.0f;
+  if (c.initial_gain_db > kMaxInitialGainDb) {
     return false;
   }
   if (c.min_input_volume < 0 || c.min_input_volume > 255 ||
@@ -160,27 +168,35 @@ int32_t fswtch_agc2_full_config_default(fswtch_agc2_full_config_t* config,
   c.sample_rate_hz = sample_rate_hz;
   c.num_channels = num_channels;
 
-  c.enable_input_volume_controller = 0;
-  c.min_input_volume = 20;
-  c.clipped_level_min = 70;
-  c.clipped_level_step = 15;
-  c.clipped_ratio_threshold = 0.1f;
-  c.clipped_wait_frames = 300;
-  c.enable_clipping_predictor = 1;
-  c.target_range_max_dbfs = -12;
-  c.target_range_min_dbfs = -50;
-  c.update_input_volume_wait_frames = 100;
-  c.speech_probability_threshold = 0.7f;
-  c.speech_ratio_threshold = 0.6f;
+  // Seed every tuning field from upstream's own config defaults so a WebRTC
+  // re-vendor cannot leave the C ABI advertising stale values.
+  const Agc2Config agc2;
+  const InputVolumeConfig ivc;
 
-  c.enable_digital_adaptive = 0;
-  c.headroom_db = 5.0f;
-  c.max_gain_db = 50.0f;
-  c.initial_gain_db = 15.0f;
-  c.max_gain_change_db_per_second = 6.0f;
-  c.max_output_noise_level_dbfs = -50.0f;
+  c.enable_input_volume_controller =
+      agc2.input_volume_controller.enabled ? 1 : 0;
+  c.min_input_volume = ivc.min_input_volume;
+  c.clipped_level_min = ivc.clipped_level_min;
+  c.clipped_level_step = ivc.clipped_level_step;
+  c.clipped_ratio_threshold = ivc.clipped_ratio_threshold;
+  c.clipped_wait_frames = ivc.clipped_wait_frames;
+  c.enable_clipping_predictor = ivc.enable_clipping_predictor ? 1 : 0;
+  c.target_range_max_dbfs = ivc.target_range_max_dbfs;
+  c.target_range_min_dbfs = ivc.target_range_min_dbfs;
+  c.update_input_volume_wait_frames = ivc.update_input_volume_wait_frames;
+  c.speech_probability_threshold = ivc.speech_probability_threshold;
+  c.speech_ratio_threshold = ivc.speech_ratio_threshold;
 
-  c.fixed_digital_gain_db = 0.0f;
+  c.enable_digital_adaptive = agc2.adaptive_digital.enabled ? 1 : 0;
+  c.headroom_db = agc2.adaptive_digital.headroom_db;
+  c.max_gain_db = agc2.adaptive_digital.max_gain_db;
+  c.initial_gain_db = agc2.adaptive_digital.initial_gain_db;
+  c.max_gain_change_db_per_second =
+      agc2.adaptive_digital.max_gain_change_db_per_second;
+  c.max_output_noise_level_dbfs =
+      agc2.adaptive_digital.max_output_noise_level_dbfs;
+
+  c.fixed_digital_gain_db = agc2.fixed_digital.gain_db;
 
   *config = c;
   return FSWTCH_AGC2_FULL_OK;
@@ -215,6 +231,12 @@ int32_t fswtch_agc2_full_analyze(fswtch_agc2_full_t* handle,
     return FSWTCH_AGC2_FULL_ERR_NULL;
   auto* h = reinterpret_cast<Agc2FullHandle*>(handle);
   if (frames != ExpectedFrames(*h)) return FSWTCH_AGC2_FULL_ERR_FRAMES;
+  if (!h->input_volume_controller_enabled_) {
+    // GainController2::Analyze() only drives the input-volume controller (and
+    // clears its recommendation, which is already empty without it), so the
+    // frame copy would be wasted work.
+    return FSWTCH_AGC2_FULL_OK;
+  }
   try {
     h->buf_.CopyFrom(interleaved, h->cfg_);
     h->gc2_.Analyze(std::clamp(applied_input_volume, 0, 255), h->buf_);

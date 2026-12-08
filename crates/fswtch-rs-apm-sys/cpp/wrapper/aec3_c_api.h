@@ -54,9 +54,8 @@ const fswtch_aec3_config_t* fswtch_aec3_default_config(void);
  * `sample_rate_hz` must be one of WebRTC's full-band rates: 16000, 32000 or
  * 48000 (16 kHz recommended). 32 kHz drives the 2-band QMF path and is fully
  * supported by this C ABI; the higher-level Rust wrapper currently exposes only
- * 16/48 kHz. 8 kHz is NOT supported — NumBandsForRate(8000)=0
- * would construct zero-band internals and crash on first process call). Returns
- * NULL on allocation failure or bad args.
+ * 16/48 kHz. Any other rate, including 8 kHz (NumBandsForRate(8000)=0), is
+ * rejected with NULL. Returns NULL on allocation failure or bad args.
  */
 fswtch_aec3_t* fswtch_aec3_create(const fswtch_aec3_config_t* config,
                                   int32_t sample_rate_hz,

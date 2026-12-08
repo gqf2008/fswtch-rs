@@ -138,7 +138,7 @@ jobs:
         run: |
           set -euxo pipefail
           cargo package -p fswtch-rs-apm-sys --no-verify
-          crate=$(ls target/package/fswtch-rs-apm-sys-*.crate | head -1)
+          crate=$(ls -t target/package/fswtch-rs-apm-sys-*.crate | head -1)
           bytes=$(stat -c%s "$crate")
           echo "$crate: ${bytes} bytes"
           test "$bytes" -lt 10000000

@@ -110,7 +110,14 @@ fswtch_aec3_t* fswtch_aec3_create(const fswtch_aec3_config_t* config,
                                   int32_t sample_rate_hz,
                                   size_t num_render_channels,
                                   size_t num_capture_channels) {
-  if (sample_rate_hz <= 0 || num_render_channels == 0 || num_capture_channels == 0)
+  // Only WebRTC's full-band rates are valid: AudioBuffer derives its band
+  // count from rate/100 frames while AEC3 uses NumBandsForRate(rate) =
+  // rate/16000, so any other rate (e.g. 8000 -> 0 bands, 44100 -> 2 vs 1)
+  // leaves the two inconsistent and crashes on the first process call.
+  if (sample_rate_hz != 16000 && sample_rate_hz != 32000 &&
+      sample_rate_hz != 48000)
+    return nullptr;
+  if (num_render_channels == 0 || num_capture_channels == 0)
     return nullptr;
   if (config == nullptr)
     config = fswtch_aec3_default_config();

@@ -2,6 +2,22 @@
 
 All notable changes to this workspace.
 
+## 0.13.1
+
+Post-release review fixes (no public Rust API changes):
+
+- AEC3 C ABI now rejects sample rates other than 16/32/48 kHz. An 8 kHz request
+  could construct zero-band internals and crash on the first process call.
+- AGC2 C ABI: construct `GainController2` as enabled when driving it directly,
+  seed `fswtch_agc2_full_config_default` from upstream's own defaults, validate
+  through `GainController2::Validate` plus finite/range/overflow caps, and skip
+  the `Analyze` frame copy when the input-volume controller is disabled.
+- CMake: escape the AppleDouble `._*` exclusion regex so macOS resource-fork
+  files cannot be compiled.
+- CI: the crate-size gate picks the newest `.crate` instead of an arbitrary one.
+- Docs: corrected APM test breakdown, the input-volume `0` sentinel semantics,
+  aarch64 vs pffft SIMD behavior, and removed stale Docker-smoke references.
+
 ## 0.13.0
 
 Stable release of the narrowed WebRTC APM port. Same code as the intermediate
@@ -47,8 +63,9 @@ remain out of scope.
   `THIRD_PARTY_LICENSES.md`, and a third-party README are included.
 - Existing stage APIs and C ABIs are unchanged.
 - CI gains an Ubuntu `fswtch-rs-apm` lib-test job and a 10 MB crate-size gate.
-- APM test suite: 38 tests (27 AEC3/NS/HPF/QMF + 11 full-AGC2 tests). The
-  `fswtch-rs-apm-sys` package is 344 files / 364 KiB compressed.
+- APM test suite: 38 tests (11 full-AGC2, 20 AEC3/NS/HPF/QMF incl. the 32 kHz QMF
+  case, 5 legacy AGC2-stage, 2 API smoke). The `fswtch-rs-apm-sys` package is
+  344 files / 364 KiB compressed.
 
 Not in this alpha (tracked for the next release):
 
