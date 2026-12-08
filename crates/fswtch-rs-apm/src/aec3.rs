@@ -82,15 +82,15 @@ pub struct Metrics {
 /// acoustic paths. ERLE values are **linear** (not dB).
 #[derive(Debug, Clone, Copy)]
 pub struct Config {
-    raw: sys::fswtch_aec3_config_t,
+    raw: sys::fswtch_aec3_config_v2_t,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        // SAFETY: `fswtch_aec3_default_config` returns a pointer to a static const struct
+        // SAFETY: `fswtch_aec3_default_config_v2` returns a pointer to a static const struct
         // holding the WebRTC defaults; reading through it is safe.
         Self {
-            raw: unsafe { *sys::fswtch_aec3_default_config() },
+            raw: unsafe { *sys::fswtch_aec3_default_config_v2() },
         }
     }
 }
@@ -143,6 +143,72 @@ impl Config {
     /// ERLE cap, high bands (linear); default 1.5 (~3.5 dB).
     pub fn erle_max_h(mut self, max: f32) -> Self {
         self.raw.erle_max_h = max;
+        self
+    }
+
+    /// Initial delay estimate in blocks (one block is 4 ms at 16 kHz); default 5.
+    /// Together with [`delay_num_filters`](Self::delay_num_filters) this seeds the delay
+    /// estimator's search. Raise it for long render-to-capture paths.
+    pub fn delay_default_delay(mut self, blocks: u32) -> Self {
+        self.raw.delay_default_delay = blocks;
+        self
+    }
+
+    /// Downsampling factor used by the delay estimator; default 4.
+    pub fn delay_down_sampling_factor(mut self, factor: u32) -> Self {
+        self.raw.delay_down_sampling_factor = factor;
+        self
+    }
+
+    /// Matched-filter bank width (the delay search window); default 5. This is the key
+    /// knob for long echo paths: a wider bank covers more delay candidates. The Rust
+    /// `aec3` reference uses 32 for 600-1100 ms paths.
+    pub fn delay_num_filters(mut self, filters: u32) -> Self {
+        self.raw.delay_num_filters = filters;
+        self
+    }
+
+    /// Delay-switch hysteresis in blocks; default 1.
+    pub fn delay_hysteresis_limit_blocks(mut self, blocks: u32) -> Self {
+        self.raw.delay_hysteresis_limit_blocks = blocks;
+        self
+    }
+
+    /// Fixed capture-side delay in samples; default 0.
+    pub fn delay_fixed_capture_delay_samples(mut self, samples: u32) -> Self {
+        self.raw.delay_fixed_capture_delay_samples = samples;
+        self
+    }
+
+    /// Delay-estimate smoothing in [0, 1]; default 0.7.
+    pub fn delay_estimate_smoothing(mut self, smoothing: f32) -> Self {
+        self.raw.delay_estimate_smoothing = smoothing;
+        self
+    }
+
+    /// Smoothing used once a reliable delay is found, in [0, 1]; default 0.7.
+    pub fn delay_estimate_smoothing_delay_found(mut self, smoothing: f32) -> Self {
+        self.raw.delay_estimate_smoothing_delay_found = smoothing;
+        self
+    }
+
+    /// Candidate detection threshold in [0, 1]; default 0.2.
+    pub fn delay_candidate_detection_threshold(mut self, threshold: f32) -> Self {
+        self.raw.delay_candidate_detection_threshold = threshold;
+        self
+    }
+
+    /// Initial/converged delay-selection thresholds in blocks; default 5/20.
+    pub fn delay_selection_thresholds(mut self, initial: i32, converged: i32) -> Self {
+        self.raw.delay_selection_threshold_initial = initial;
+        self.raw.delay_selection_threshold_converged = converged;
+        self
+    }
+
+    /// If set, AEC3 skips its internal delay estimator and relies on
+    /// [`EchoCanceller3::set_delay`]. Default false (internal estimator runs).
+    pub fn delay_use_external_delay_estimator(mut self, enabled: bool) -> Self {
+        self.raw.delay_use_external_delay_estimator = enabled as i32;
         self
     }
 }
@@ -203,11 +269,11 @@ impl EchoCanceller3 {
         {
             return Err(Aec3Error::InvalidArg);
         }
-        // SAFETY: `fswtch_aec3_create` performs no I/O; `&config.raw` is a valid pointer to a
-        // stack struct for the duration of the call; a null return signals allocation/
-        // construction failure (mapped to CreateFailed).
+        // SAFETY: `fswtch_aec3_create_v2` performs no I/O; `&config.raw` is a valid pointer
+        // to a stack struct for the duration of the call; a null return signals bad args,
+        // validation failure, or allocation/construction failure (mapped to CreateFailed).
         let raw = unsafe {
-            sys::fswtch_aec3_create(
+            sys::fswtch_aec3_create_v2(
                 &config.raw,
                 sample_rate_hz,
                 num_render_channels,
@@ -283,6 +349,11 @@ impl EchoCanceller3 {
     }
 
     /// Sets an external estimate of the render-to-capture audio buffer delay (ms).
+    ///
+    /// This is a **hint** to the internal estimator; it does not configure the estimator's
+    /// search window. For long paths also raise [`Config::delay_num_filters`] /
+    /// [`Config::delay_default_delay`], or set
+    /// [`Config::delay_use_external_delay_estimator`] and keep this value current.
     pub fn set_delay(&mut self, delay_ms: i32) {
         // SAFETY: `self.raw` is live; `SetAudioBufferDelay` takes an int and stores it.
         unsafe { sys::fswtch_aec3_set_audio_buffer_delay(self.raw.as_ptr(), delay_ms) };
@@ -575,6 +646,76 @@ mod tests {
         );
     }
 
+    /// Long render-to-capture paths (600 ms / 1100 ms) need a wider delay-estimator
+    /// matched-filter bank than the WebRTC default of 5. The production configuration is
+    /// 32/32 filter blocks + 512 samples of headroom + `num_filters = 32`, with the real
+    /// delay supplied as a hint. This is the acceptance case from the downstream
+    /// long-delay requirement (echo gain 0.35, ERLE computed over 8-20 s).
+    fn long_delay_erle(delay_ms: i32, tuned: bool) -> (f64, f64) {
+        const N_FRAMES: usize = 2_000; // 20 s at 16 kHz
+        const WARMUP: usize = 800; // measure 8-20 s
+        let delay_samples = (RATE as usize / 1_000) * delay_ms as usize;
+
+        let cfg = if tuned {
+            Config::default()
+                .filter_refined_length_blocks(32)
+                .filter_coarse_length_blocks(32)
+                .delay_headroom_samples(512)
+                .delay_num_filters(32)
+        } else {
+            Config::default()
+        };
+        let mut aec = EchoCanceller3::with_config(&cfg, RATE, CH, CH).expect("create");
+        aec.set_delay(delay_ms);
+
+        let mut lcg = 1u32;
+        let mut render = vec![0i16; N_FRAMES * FRAME];
+        for s in render.iter_mut() {
+            lcg = lcg.wrapping_mul(1664525).wrapping_add(1013904223);
+            *s = (((lcg >> 16) as i32 % 8000) - 4000) as i16;
+        }
+        // Echo gain 0.35, then delayed by the real path delay.
+        let mut capture = vec![0i16; N_FRAMES * FRAME];
+        for (dst, &src) in capture[delay_samples..]
+            .iter_mut()
+            .zip(render.iter().take(render.len() - delay_samples))
+        {
+            *dst = ((src as f32) * 0.35) as i16;
+        }
+
+        let mut in_energy = 0.0_f64;
+        let mut out_energy = 0.0_f64;
+        let start = std::time::Instant::now();
+        for f in 0..N_FRAMES {
+            let r = &render[f * FRAME..(f + 1) * FRAME];
+            let c = &mut capture[f * FRAME..(f + 1) * FRAME];
+            aec.analyze_render(r, CH).expect("analyze_render");
+            if f >= WARMUP {
+                for &s in c.iter() {
+                    in_energy += (s as f64) * (s as f64);
+                }
+            }
+            aec.process_capture(c, CH, false).expect("process_capture");
+            if f >= WARMUP {
+                for &s in c.iter() {
+                    out_energy += (s as f64) * (s as f64);
+                }
+            }
+        }
+        let elapsed_ms = start.elapsed().as_secs_f64() * 1_000.0 / N_FRAMES as f64;
+        let erle = 10.0 * (in_energy / out_energy.max(1e-12)).log10();
+        eprintln!("delay={delay_ms} ms tuned={tuned}: ERLE={erle:.1} dB, {elapsed_ms:.3} ms/frame");
+        (erle, elapsed_ms)
+    }
+
+    #[test]
+    fn long_delay_cancellation_600_and_1100ms() {
+        let (erle_600, _) = long_delay_erle(600, true);
+        let (erle_1100, _) = long_delay_erle(1_100, true);
+        assert!(erle_600 >= 40.0, "600 ms ERLE = {erle_600:.1} dB (< 40)");
+        assert!(erle_1100 >= 40.0, "1100 ms ERLE = {erle_1100:.1} dB (< 40)");
+    }
+
     #[test]
     fn config_defaults_match_webrtc() {
         // Mirrors the WebRTC EchoCanceller3Config defaults (see echo_canceller3_config.h).
@@ -586,6 +727,18 @@ mod tests {
         assert!((c.raw.erle_min - 1.0).abs() < 1e-6);
         assert!((c.raw.erle_max_l - 4.0).abs() < 1e-6);
         assert!((c.raw.erle_max_h - 1.5).abs() < 1e-6);
+        // Delay estimator defaults (EchoCanceller3Config::Delay).
+        assert_eq!(c.raw.delay_default_delay, 5);
+        assert_eq!(c.raw.delay_down_sampling_factor, 4);
+        assert_eq!(c.raw.delay_num_filters, 5);
+        assert_eq!(c.raw.delay_hysteresis_limit_blocks, 1);
+        assert_eq!(c.raw.delay_fixed_capture_delay_samples, 0);
+        assert!((c.raw.delay_estimate_smoothing - 0.7).abs() < 1e-6);
+        assert!((c.raw.delay_estimate_smoothing_delay_found - 0.7).abs() < 1e-6);
+        assert!((c.raw.delay_candidate_detection_threshold - 0.2).abs() < 1e-6);
+        assert_eq!(c.raw.delay_selection_threshold_initial, 5);
+        assert_eq!(c.raw.delay_selection_threshold_converged, 20);
+        assert_eq!(c.raw.delay_use_external_delay_estimator, 0);
     }
 
     #[test]
@@ -598,6 +751,104 @@ mod tests {
         assert_eq!(c.raw.filter_coarse_length_blocks, 13); // untouched
         assert_eq!(c.raw.delay_headroom_samples, 64);
         assert!((c.raw.erle_max_l - 6.0).abs() < 1e-6);
+
+        let c = Config::default()
+            .delay_num_filters(32)
+            .delay_default_delay(150)
+            .delay_down_sampling_factor(4)
+            .delay_hysteresis_limit_blocks(2)
+            .delay_fixed_capture_delay_samples(16)
+            .delay_estimate_smoothing(0.6)
+            .delay_estimate_smoothing_delay_found(0.8)
+            .delay_candidate_detection_threshold(0.3)
+            .delay_selection_thresholds(10, 40)
+            .delay_use_external_delay_estimator(true);
+        assert_eq!(c.raw.delay_num_filters, 32);
+        assert_eq!(c.raw.delay_default_delay, 150);
+        assert_eq!(c.raw.delay_hysteresis_limit_blocks, 2);
+        assert_eq!(c.raw.delay_fixed_capture_delay_samples, 16);
+        assert!((c.raw.delay_estimate_smoothing - 0.6).abs() < 1e-6);
+        assert!((c.raw.delay_estimate_smoothing_delay_found - 0.8).abs() < 1e-6);
+        assert!((c.raw.delay_candidate_detection_threshold - 0.3).abs() < 1e-6);
+        assert_eq!(c.raw.delay_selection_threshold_initial, 10);
+        assert_eq!(c.raw.delay_selection_threshold_converged, 40);
+        assert_eq!(c.raw.delay_use_external_delay_estimator, 1);
+    }
+
+    #[test]
+    fn rejects_invalid_delay_estimator_config() {
+        for cfg in [
+            Config::default().delay_num_filters(0),
+            Config::default().delay_down_sampling_factor(0),
+            Config::default().delay_estimate_smoothing(2.0),
+            Config::default().delay_candidate_detection_threshold(-0.1),
+            Config::default().delay_selection_thresholds(-1, 20),
+        ] {
+            assert_eq!(
+                EchoCanceller3::with_config(&cfg, RATE, CH, CH).unwrap_err(),
+                Aec3Error::CreateFailed
+            );
+        }
+    }
+
+    #[test]
+    fn v2_rejects_bad_abi_header() {
+        // SAFETY: the default v2 config is a static const struct; copy it.
+        let mut cfg = unsafe { *crate::sys::fswtch_aec3_default_config_v2() };
+        cfg.abi_version = 99;
+        // SAFETY: the struct is valid; the ABI header is intentionally wrong.
+        let bad = unsafe { crate::sys::fswtch_aec3_create_v2(&cfg, RATE, 1, 1) };
+        assert!(bad.is_null(), "v2 accepted an unknown abi_version");
+        // SAFETY: pure accessor with no pointer arguments.
+        cfg.abi_version = unsafe { crate::sys::fswtch_aec3_config_v2_abi_version() } as u32;
+        cfg.struct_size = 0;
+        // SAFETY: same as above; struct_size is intentionally truncated.
+        let bad = unsafe { crate::sys::fswtch_aec3_create_v2(&cfg, RATE, 1, 1) };
+        assert!(bad.is_null(), "v2 accepted a truncated struct_size");
+    }
+
+    /// The v1 `fswtch_aec3_create(NULL, ...)` path must remain sample-identical to the v2
+    /// default config; existing 0.13.x consumers must not change behavior.
+    #[test]
+    fn v1_null_config_matches_v2_default() {
+        struct RawAec(*mut crate::sys::fswtch_aec3_t);
+        impl Drop for RawAec {
+            fn drop(&mut self) {
+                // SAFETY: owned exclusively by this guard; destroyed exactly once.
+                unsafe { crate::sys::fswtch_aec3_destroy(self.0) };
+            }
+        }
+
+        // SAFETY: null config selects the WebRTC defaults; args are valid.
+        let raw = unsafe { crate::sys::fswtch_aec3_create(std::ptr::null(), RATE, 1, 1) };
+        assert!(!raw.is_null(), "v1 AEC3 create failed");
+        let v1 = RawAec(raw);
+        let mut v2 = EchoCanceller3::new(RATE, CH, CH).expect("v2 create");
+
+        let mut lcg = 1u32;
+        for f in 0..100 {
+            let mut render = vec![0i16; FRAME];
+            for s in render.iter_mut() {
+                lcg = lcg.wrapping_mul(1664525).wrapping_add(1013904223);
+                *s = (((lcg >> 16) as i32 % 8000) - 4000) as i16;
+            }
+            let mut capture_v1 = render.clone();
+            let mut capture_v2 = render.clone();
+            // SAFETY: both handles are live; buffers hold exactly FRAME samples each.
+            let st = unsafe { crate::sys::fswtch_aec3_analyze_render(v1.0, render.as_ptr(), 1) };
+            assert_eq!(st, 0, "v1 analyze_render failed at frame {f}: {st}");
+            v2.analyze_render(&render, CH).expect("v2 analyze_render");
+            let st = unsafe {
+                crate::sys::fswtch_aec3_process_capture(v1.0, capture_v1.as_mut_ptr(), 1, 0)
+            };
+            assert_eq!(st, 0, "v1 process_capture failed at frame {f}: {st}");
+            v2.process_capture(&mut capture_v2, CH, false)
+                .expect("v2 process_capture");
+            assert_eq!(
+                capture_v1, capture_v2,
+                "v1 and v2 default configs diverged at frame {f}"
+            );
+        }
     }
 
     #[test]

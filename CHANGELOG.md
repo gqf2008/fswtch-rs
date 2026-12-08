@@ -2,6 +2,26 @@
 
 All notable changes to this workspace.
 
+## 0.14.0
+
+- **AEC3 delay-estimator configuration is now exposed.** New C ABI
+  `fswtch_aec3_config_v2_t`, `fswtch_aec3_default_config_v2()`,
+  `fswtch_aec3_create_v2()`, and `fswtch_aec3_config_v2_abi_version()` add
+  `EchoCanceller3Config::Delay`: `default_delay`, `down_sampling_factor`,
+  `num_filters`, `hysteresis_limit_blocks`, `fixed_capture_delay_samples`,
+  `estimate_smoothing`, `estimate_smoothing_delay_found`,
+  `candidate_detection_threshold`, the initial/converged selection thresholds,
+  and `use_external_delay_estimator`. The v1 struct and
+  `fswtch_aec3_create()` are unchanged; a NULL v1 config is sample-identical to
+  the v2 defaults (tested).
+- The safe `Config` gains matching builder methods. `set_delay` is documented
+  as a hint, not the estimator configuration.
+- Long-delay acceptance (16 kHz mono, echo gain 0.35, 20 s, ERLE over 8-20 s):
+  with 32/32 filter blocks, 512-sample headroom, and `delay_num_filters(32)`,
+  600 ms and 1100 ms paths both reach **62.9 dB ERLE** and process at
+  ~0.87 ms/frame in a debug build. Reproduce with
+  `cargo test -p fswtch-rs-apm long_delay_cancellation_600_and_1100ms -- --nocapture`.
+
 ## 0.13.1
 
 Post-release review fixes (no public Rust API changes):

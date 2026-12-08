@@ -98,6 +98,54 @@ let aec = EchoCanceller3::with_config(&cfg, 16_000, 1, 1)?;
 | `erle_max_l` | 4.0 | ERLE cap, low bands (linear; ~12 dB). |
 | `erle_max_h` | 1.5 | ERLE cap, high bands (linear; ~3.5 dB). |
 
+### Long render-to-capture paths (600–1100 ms)
+
+WebRTC's default delay estimator uses a 5-filter matched-filter bank, which is too narrow for
+long acoustic/system delays. Expose the whole `EchoCanceller3Config::Delay` group and widen
+the bank for those paths:
+
+```rust
+use fswtch_rs_apm::{Config, EchoCanceller3};
+
+let cfg = Config::default()
+    .filter_refined_length_blocks(32)
+    .filter_coarse_length_blocks(32)
+    .delay_headroom_samples(512)      // samples
+    .delay_num_filters(32)            // matched-filter bank width
+    .delay_default_delay(150);        // optional seed, blocks of 4 ms (150 = 600 ms)
+let mut aec = EchoCanceller3::with_config(&cfg, 16_000, 1, 1)?;
+aec.set_delay(600);                   // hint; update it if the path delay changes
+# Ok::<(), fswtch_rs_apm::Aec3Error>(())
+```
+
+`set_delay` is only a hint to the internal estimator. To drive AEC3 from an external delay
+estimator instead, set `delay_use_external_delay_estimator(true)` and keep `set_delay` current.
+
+| Builder method | WebRTC default | Meaning |
+|---|---|---|
+| `delay_default_delay` | 5 | initial delay estimate, blocks of 4 ms |
+| `delay_down_sampling_factor` | 4 | estimator downsampling factor |
+| `delay_num_filters` | 5 | matched-filter bank width (search window) |
+| `delay_hysteresis_limit_blocks` | 1 | delay-switch hysteresis, blocks |
+| `delay_fixed_capture_delay_samples` | 0 | fixed capture-side delay, samples |
+| `delay_estimate_smoothing` | 0.7 | delay-estimate smoothing, [0,1] |
+| `delay_estimate_smoothing_delay_found` | 0.7 | smoothing after a reliable delay, [0,1] |
+| `delay_candidate_detection_threshold` | 0.2 | candidate threshold, [0,1] |
+| `delay_selection_thresholds(initial, converged)` | 5 / 20 | new-delay adoption thresholds, blocks |
+| `delay_use_external_delay_estimator` | false | skip the internal estimator |
+
+Verified acceptance case (16 kHz mono, echo gain 0.35, ERLE over 8–20 s):
+
+```sh
+cargo test -p fswtch-rs-apm long_delay_cancellation_600_and_1100ms -- --nocapture
+# delay=600 ms tuned=true:  ERLE=62.9 dB, ~0.87 ms/frame (debug build)
+# delay=1100 ms tuned=true: ERLE=62.9 dB, ~0.87 ms/frame (debug build)
+```
+
+The v1 C ABI (`fswtch_aec3_config_t` / `fswtch_aec3_create`) is unchanged. The new
+`fswtch_aec3_config_v2_t` carries `struct_size` / `abi_version` and the delay fields; a NULL v1
+config is sample-identical to the v2 defaults (covered by a test).
+
 ## Full AGC2 (`Agc2`)
 
 The full upstream `GainController2`: input-volume controller, adaptive digital gain, saturation
@@ -187,10 +235,11 @@ provide `FREESWITCH_INCLUDE_DIR` + `FREESWITCH_LIB_DIR` (or pkg-config) for it.
 
 ## Verification
 
-- `cargo test -p fswtch-rs-apm --lib` — 38 unit tests, incl. `cancels_a_real_echo` (a synthetic
+- `cargo test -p fswtch-rs-apm --lib` — 42 unit tests, incl. `cancels_a_real_echo` (a synthetic
   broadband-noise echo is cancelled to **~67 dB ERLE** on aarch64, proving the wrapper feeds
   render/capture in sync), the 32 kHz two-band QMF path, the AEC3/NS/HPF suites, and the
-  full-AGC2 adaptive/IVC/RNN-VAD/determinism/stability/NaN-rejection and 32/48 kHz process tests.
+  full-AGC2 adaptive/IVC/RNN-VAD/determinism/stability/NaN-rejection and 32/48 kHz process tests,
+  plus the long-delay 600/1100 ms AEC3 acceptance case.
 - `cargo check --example mod_aec3` — type-checks the FreeSWITCH module without linking.
 - A live loopback media-path run (loopback bridge with active playback; see the repo trail
   learning on live media-bug validation) is the end-to-end gate. The in-process smokes above
