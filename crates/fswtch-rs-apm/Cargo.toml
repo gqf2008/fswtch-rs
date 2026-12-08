@@ -8,23 +8,33 @@ description = "Safe Rust wrappers over the vendored WebRTC audio-processing C++ 
 readme.workspace = true
 repository.workspace = true
 
+[features]
+default = ["aec3"]
+all = ["aec3", "ns", "agc2", "hpf"]
+aec3 = ["fswtch-rs-apm-sys/aec3"]
+ns = ["fswtch-rs-apm-sys/ns"]
+agc2 = ["fswtch-rs-apm-sys/agc2"]
+hpf = ["fswtch-rs-apm-sys/hpf"]
+
 [dependencies]
-fswtch-rs-apm-sys = { version = "0.15.0", path = "../fswtch-rs-apm-sys" }
+fswtch-rs-apm-sys = { version = "0.16.0", path = "../fswtch-rs-apm-sys", default-features = false }
 
 [dev-dependencies]
 # `mod_aec3` example is a FreeSWITCH cdylib module: it links fswtch-rs (the FreeSWITCH bindings) plus
 # the vendored AEC3 C++ via fswtch-rs-apm-sys. Build/run it where a FreeSWITCH lib is available
 # (FREESWITCH_LIB_DIR / pkg-config); or `cargo check --example mod_aec3` for a headers-only
 # type-check without linking.
-fswtch-rs = { version = "0.15.0", path = "../fswtch-rs" }
+fswtch-rs = { version = "0.16.0", path = "../fswtch-rs" }
 
 [[example]]
 name = "mod_aec3"
 crate-type = ["cdylib"]
+required-features = ["aec3"]
 
 [[example]]
 name = "mod_apm"
 crate-type = ["cdylib"]
+required-features = ["aec3", "ns", "agc2", "hpf"]
 
 [lints]
 workspace = true

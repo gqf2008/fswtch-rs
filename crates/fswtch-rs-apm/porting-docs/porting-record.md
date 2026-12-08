@@ -30,6 +30,13 @@ and the WebRTC `Delay` estimator fields; `fswtch_aec3_create_v2` is the new entr
 the v1 struct/create keep their original layout and entry points (non-finite or out-of-range
 tuning values are now rejected). Rust `Config` uses v2 internally.
 
+## 0.16.0: per-module Cargo features
+
+`aec3` / `ns` / `agc2` / `hpf` Cargo features are forwarded by build.rs to
+`FSWTCH_APM_ENABLE_*` CMake options. Only the selected modules' C++ TUs and C
+ABIs are compiled; the shared AudioBuffer/resampler/QMF foundation remains. The
+default feature set is `aec3` only; `all` restores the previous full build.
+
 ## Source
 
 - Upstream: official WebRTC (`https://webrtc.googlesource.com/src`), pin `f08981a2`

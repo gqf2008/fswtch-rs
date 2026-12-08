@@ -2,6 +2,21 @@
 
 All notable changes to this workspace.
 
+## 0.16.0
+
+- **Breaking (default features):** `fswtch-rs-apm` now defaults to `aec3`
+  only. The NS, HPF and full-AGC2 Rust APIs and C ABIs require the `ns` /
+  `hpf` / `agc2` features; the `all` convenience feature re-enables the
+  previous set. Downstream code that relied on the old default must opt in.
+- Cargo features are forwarded to CMake, which only compiles the selected
+  modules' C++ translation units and C ABIs. Disabling `ns` / `agc2` / `hpf`
+  removes their sources (and, for AGC2, the RNN-VAD / pffft / rnnoise closure)
+  from the build, cutting build time and archive size.
+- CI checks the default AEC3 build, all features (49 APM tests), and each of
+  `aec3` / `ns` / `agc2` / `hpf` in isolation, plus no-module compilation.
+- The `mod_apm` example declares `required-features = ["aec3","ns","agc2","hpf"]`;
+  `mod_aec3` requires `aec3` (the default).
+
 ## 0.15.0
 
 Post-release review fixes for the new delay-estimator configuration.

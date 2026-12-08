@@ -46,12 +46,18 @@ jobs:
       - name: check
         run: cargo check --workspace --all-targets
 
+      - name: check APM (all features)
+        run: cargo check -p fswtch-rs-apm --all-features --all-targets
+
       # Workspace lints deny unsafe_op_in_unsafe_fn + missing_safety_doc; the rest
       # (incl. clippy::unnecessary_cast) are warnings. The signedness casts carry
       # #[allow(clippy::unnecessary_cast)], so a clean log confirms they are not
       # flagged as redundant on this ABI.
       - name: clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: clippy APM (all features)
+        run: cargo clippy -p fswtch-rs-apm --all-features --all-targets -- -D warnings
 
   test:
     name: macos — workspace lib tests
@@ -83,9 +89,36 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libclang-dev clang cmake
 
       # fswtch-rs-apm does not link any FreeSWITCH symbols, so unlike the
-      # workspace test binary it can run on Linux.
-      - name: APM tests
-        run: cargo test -p fswtch-rs-apm --lib
+      # workspace test binary it can run on Linux. Default features are AEC3
+      # only; --all-features covers NS / AGC2 / HPF too.
+      - name: APM tests (all features)
+        run: cargo test -p fswtch-rs-apm --lib --all-features
+
+  apm-features:
+    name: ubuntu — APM feature ${{ matrix.feature }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        feature: [aec3, ns, agc2, hpf]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install libclang / cmake
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev clang cmake
+
+      # Each module must build without the others; this also catches accidental
+      # cross-module C++ dependencies.
+      - name: check ${{ matrix.feature }} only
+        run: cargo check -p fswtch-rs-apm --no-default-features --features ${{ matrix.feature }}
+
+      - name: check no modules
+        if: matrix.feature == 'aec3'
+        run: cargo check -p fswtch-rs-apm --no-default-features
 
   msrv:
     name: MSRV 1.95 — fswtch-rs

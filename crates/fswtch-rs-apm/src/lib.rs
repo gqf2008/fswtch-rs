@@ -10,30 +10,45 @@
 // The raw `fswtch_rs_apm_sys` crate is an internal implementation detail. It is `pub(crate)` so the
 // safe wrappers can name C types internally, but it is deliberately NOT part of `fswtch-rs-apm`'s
 // public API: no `*-sys` type appears in any documented signature.
+#[cfg(any(feature = "aec3", feature = "ns", feature = "agc2", feature = "hpf"))]
 pub(crate) use fswtch_rs_apm_sys as sys;
 
-mod aec3;
+mod error;
+pub use error::Aec3Error;
 /// Shared error type used by the AEC3, NS, HPF and legacy AGC2-stage modules; the full [`Agc2`]
 /// wrapper reports [`Agc2Error`] instead.
-pub use aec3::Aec3Error as Error;
-pub(crate) use aec3::check;
+pub use error::Aec3Error as Error;
+pub use error::Result;
+
+#[cfg(feature = "aec3")]
+mod aec3;
+#[cfg(feature = "aec3")]
 pub use aec3::*;
 
+#[cfg(feature = "hpf")]
 mod hpf;
+#[cfg(feature = "hpf")]
 pub use hpf::*;
 
+#[cfg(feature = "ns")]
 mod ns;
+#[cfg(feature = "ns")]
 pub use ns::*;
 
+#[cfg(feature = "agc2")]
 mod agc2;
+#[cfg(feature = "agc2")]
 pub use agc2::*;
 
+#[cfg(feature = "agc2")]
 mod agc2_full;
+#[cfg(feature = "agc2")]
 pub use agc2_full::*;
 
 /// Returns the version of the AEC3 C ABI exposed by the bundled C++.
 ///
 /// Exists to prove the `cmake -> static lib -> bindgen -> Rust` pipeline end to end.
+#[cfg(feature = "aec3")]
 pub fn api_version() -> i32 {
     // SAFETY: `fswtch_aec3_api_version` is a pure function taking no pointer arguments and
     // performing no I/O; it has no preconditions.
@@ -44,13 +59,14 @@ pub fn api_version() -> i32 {
 ///
 /// Exists to prove the ooura C++ closure compiles and links in scalar (portable) mode (Phase 1).
 /// The FFT is driven internally by AEC3 in later phases; this entrypoint just exercises linkage.
+#[cfg(feature = "aec3")]
 pub fn ooura_smoke() -> i32 {
     // SAFETY: `fswtch_aec3_ooura_smoke` takes no pointer arguments; it operates on a stack buffer
     // owned by the C++ side and performs no I/O.
     unsafe { sys::fswtch_aec3_ooura_smoke() }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "aec3"))]
 mod tests {
     use super::*;
 

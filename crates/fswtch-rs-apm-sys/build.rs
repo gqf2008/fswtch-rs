@@ -13,8 +13,29 @@ fn main() {
     // (Phase 2+) re-runs the build without having to enumerate files by hand.
     rerun_for_dir(&cpp_dir);
 
-    // Build the vendored C++ (AEC3 + its transitive closure) as a static library via CMake.
-    let dst = cmake::Config::new(&cpp_dir).profile("Release").build();
+    // Build the vendored C++ as a static library via CMake. The Cargo feature
+    // set selects which module source groups and C ABIs are compiled; the
+    // foundation shared by all modules is always built.
+    let mut cmake = cmake::Config::new(&cpp_dir);
+    cmake.profile("Release");
+    for (option, feature) in [
+        ("FSWTCH_APM_ENABLE_AEC3", "aec3"),
+        ("FSWTCH_APM_ENABLE_NS", "ns"),
+        ("FSWTCH_APM_ENABLE_AGC2", "agc2"),
+        ("FSWTCH_APM_ENABLE_HPF", "hpf"),
+    ] {
+        let env_name = format!("CARGO_FEATURE_{}", feature.to_uppercase());
+        cmake.define(
+            option,
+            if env::var_os(&env_name).is_some() {
+                "ON"
+            } else {
+                "OFF"
+            },
+        );
+        println!("cargo:rerun-if-env-changed={env_name}");
+    }
+    let dst = cmake.build();
 
     println!("cargo:rustc-link-search=native={}", dst.display());
     println!("cargo:rustc-link-lib=static=fswtch_apm");

@@ -24,6 +24,35 @@ two-band QMF (32 kHz) and the
 residual echo estimator is not vendored (AEC3 receives `nullptr` and uses the traditional
 residual-echo path).
 
+## Feature flags
+
+`fswtch-rs-apm` builds AEC3 by default. NS, HPF and full AGC2 are opt-in; each
+feature compiles only that module's Rust wrapper, C ABI and C++ translation
+units (AGC2 also brings the RNN-VAD / pffft / rnnoise closure). The shared
+`AudioBuffer` / resampler / QMF foundation is always built.
+
+| Feature | Default | Adds |
+|---|---|---|
+| `aec3` | yes | `EchoCanceller3`, `Config`, delay-estimator config, `fswtch_aec3_*` |
+| `ns` | no | `NoiseSuppressor`, `NsLevel`, `fswtch_ns_*` |
+| `agc2` | no | legacy `GainController2`, full `Agc2`, `fswtch_agc2_*` / `fswtch_agc2_full_*` |
+| `hpf` | no | standalone `HighPassFilter`, `fswtch_hpf_*` (AEC3's internal HPF is separate) |
+| `all` | no | convenience alias for all four |
+
+```toml
+# AEC3 only (default):
+fswtch-rs-apm = "0.16"
+
+# AEC3 + NS + full AGC2:
+fswtch-rs-apm = { version = "0.16", default-features = false, features = ["aec3", "agc2", "ns"] }
+
+# Everything:
+fswtch-rs-apm = { version = "0.16", features = ["all"] }
+```
+
+Disabling a feature removes its Rust items, so exhaustive code that used NS /
+AGC2 / HPF must enable the corresponding feature.
+
 ## Quick start
 
 ```rust
@@ -245,7 +274,7 @@ provide `FREESWITCH_INCLUDE_DIR` + `FREESWITCH_LIB_DIR` (or pkg-config) for it.
 
 ## Verification
 
-- `cargo test -p fswtch-rs-apm --lib` — 49 unit tests, incl. `cancels_a_real_echo` (a synthetic
+- `cargo test -p fswtch-rs-apm --all-features --lib` — 49 unit tests (24 in the default AEC3-only build), incl. `cancels_a_real_echo` (a synthetic
   broadband-noise echo is cancelled to **~67 dB ERLE** on aarch64, proving the wrapper feeds
   render/capture in sync), the 32 kHz two-band QMF path, the AEC3/NS/HPF suites, and the
   full-AGC2 adaptive/IVC/RNN-VAD/determinism/stability/NaN-rejection and 32/48 kHz process tests,

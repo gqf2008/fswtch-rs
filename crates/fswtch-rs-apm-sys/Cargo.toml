@@ -10,7 +10,15 @@ repository.workspace = true
 links = "fswtch_apm"
 build = "build.rs"
 
-# No features: build.rs unconditionally builds the vendored AEC3 C++ via CMake.
+[features]
+default = ["aec3"]
+all = ["aec3", "ns", "agc2", "hpf"]
+# Each feature compiles only that module's C++ sources and C ABI into the archive.
+# Default is AEC3 only; enable ns/agc2/hpf (or the `all` convenience feature) as needed.
+aec3 = []
+ns = []
+agc2 = []
+hpf = []
 
 [build-dependencies]
 bindgen = { version = "0.72" }

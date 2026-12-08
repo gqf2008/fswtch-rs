@@ -1,6 +1,13 @@
 cmake_minimum_required(VERSION 3.16)
 project(fswtch_apm LANGUAGES CXX C)
 
+# Per-module build switches. build.rs maps the Cargo features to these; a direct
+# CMake build keeps the historical all-on behavior.
+option(FSWTCH_APM_ENABLE_AEC3 "Build the AEC3 module and C ABI" ON)
+option(FSWTCH_APM_ENABLE_NS "Build the noise-suppressor module and C ABI" ON)
+option(FSWTCH_APM_ENABLE_AGC2 "Build the full AGC2 module and C ABIs" ON)
+option(FSWTCH_APM_ENABLE_HPF "Build the standalone high-pass-filter C ABI" ON)
+
 # C++20: the vendored WebRTC AEC3 code uses std::span / <numbers> (C++20).
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -59,12 +66,11 @@ list(FILTER NS_SRCS EXCLUDE REGEX "/\\._")
 #
 # AGC2 is the full upstream GainController2 (adaptive digital, input volume
 # controller, RNN VAD); see AGC2_SRCS below.
-set(AEC3_HELPER_SRCS
-    wrapper/aec3_c_api.cc
-    wrapper/agc2_c_api.cc
-    wrapper/agc2_full_c_api.cc
-    wrapper/hpf_c_api.cc
-    wrapper/ns_c_api.cc
+# Foundation shared by every module. `AudioBuffer` pulls in the QMF / three-band
+# filter bank / resampler, and the resampler pulls in the aligned allocator, so
+# these stay even when a module is disabled; the module-specific TUs (and their
+# C ABIs) are added conditionally below.
+set(APM_COMMON_SRCS
     common_audio/third_party/ooura/fft_size_128/ooura_fft.cc
     common_audio/third_party/ooura/fft_size_256/fft4g.cc
     common_audio/channel_buffer.cc
@@ -72,13 +78,20 @@ set(AEC3_HELPER_SRCS
     common_audio/signal_processing/splitting_filter.c
     common_audio/signal_processing/spl_inl.c
     modules/audio_processing/audio_buffer.cc
-    modules/audio_processing/high_pass_filter.cc
     modules/audio_processing/splitting_filter.cc
     modules/audio_processing/three_band_filter_bank.cc
     modules/audio_processing/logging/apm_data_dumper.cc
-    modules/audio_processing/utility/cascaded_biquad_filter.cc
-    api/audio/echo_canceller3_config.cc
+    rtc_base/memory/aligned_malloc.cc
 )
+# AEC3 uses the internal HighPassFilter (for the optional echo-reference HPF);
+# the standalone HPF module uses the same class. Keep these only when one of
+# them is enabled.
+if(FSWTCH_APM_ENABLE_AEC3 OR FSWTCH_APM_ENABLE_HPF)
+  list(APPEND APM_COMMON_SRCS
+      modules/audio_processing/high_pass_filter.cc
+      modules/audio_processing/utility/cascaded_biquad_filter.cc)
+endif()
+
 
 # ---------------------------------------------------------------------------
 # Full AGC2: GainController2 with adaptive digital gain, input volume control,
@@ -107,7 +120,6 @@ list(APPEND AGC2_SRCS
     modules/audio_processing/utility/pffft_wrapper.cc
     third_party/pffft/src/pffft.c
     third_party/rnnoise/src/rnn_vad_weights.cc
-    rtc_base/memory/aligned_malloc.cc
 )
 
 # Real push/sinc resampler (used by vad_wrapper and AudioBuffer). The SSE/AVX2
@@ -122,7 +134,29 @@ list(FILTER RESAMPLER_SRCS EXCLUDE REGEX "_neon\.cc$")
 list(FILTER RESAMPLER_SRCS EXCLUDE REGEX "sinusoidal_linear_chirp_source\.cc$")
 list(FILTER RESAMPLER_SRCS EXCLUDE REGEX "/\\._")
 
-add_library(fswtch_apm STATIC ${AEC3_SRCS} ${NS_SRCS} ${AEC3_HELPER_SRCS} ${AGC2_SRCS} ${RESAMPLER_SRCS})
+set(APM_MODULE_SRCS)
+if(FSWTCH_APM_ENABLE_AEC3)
+  list(APPEND APM_MODULE_SRCS
+      ${AEC3_SRCS}
+      wrapper/aec3_c_api.cc
+      api/audio/echo_canceller3_config.cc)
+endif()
+if(FSWTCH_APM_ENABLE_NS)
+  list(APPEND APM_MODULE_SRCS
+      ${NS_SRCS}
+      wrapper/ns_c_api.cc)
+endif()
+if(FSWTCH_APM_ENABLE_AGC2)
+  list(APPEND APM_MODULE_SRCS
+      ${AGC2_SRCS}
+      wrapper/agc2_c_api.cc
+      wrapper/agc2_full_c_api.cc)
+endif()
+if(FSWTCH_APM_ENABLE_HPF)
+  list(APPEND APM_MODULE_SRCS wrapper/hpf_c_api.cc)
+endif()
+
+add_library(fswtch_apm STATIC ${APM_COMMON_SRCS} ${APM_MODULE_SRCS} ${RESAMPLER_SRCS})
 
 # `splitting_filter.c` is upstream C, but it includes rtc_base/checks.h, whose
 # local shim is C++-only (namespaces/classes). Compile it as C++ — the source is
@@ -200,18 +234,21 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64|i[3-6]86|x86|X86")
       common_audio/third_party/ooura/fft_size_128/ooura_fft_sse2.cc
       common_audio/resampler/sinc_resampler_sse.cc)
 
-  # AEC3 + resampler AVX2 kernels (some also use FMA intrinsics).
+  # Resampler AVX2 kernel (common: AudioBuffer / AGC2 VAD).
   set(APM_AVX2_SRCS
-      modules/audio_processing/aec3/vector_math_avx2.cc
-      modules/audio_processing/aec3/fft_data_avx2.cc
-      modules/audio_processing/aec3/matched_filter_avx2.cc
-      modules/audio_processing/aec3/adaptive_fir_filter_avx2.cc
-      modules/audio_processing/aec3/adaptive_fir_filter_erl_avx2.cc
-      # Full AGC2 RNN VAD AVX2 kernel.
-      modules/audio_processing/agc2/rnn_vad/vector_math_avx2.cc
-      # Real sinc resampler SIMD kernels.
-      common_audio/resampler/sinc_resampler_avx2.cc
-  )
+      common_audio/resampler/sinc_resampler_avx2.cc)
+  if(FSWTCH_APM_ENABLE_AEC3)
+    list(APPEND APM_AVX2_SRCS
+        modules/audio_processing/aec3/vector_math_avx2.cc
+        modules/audio_processing/aec3/fft_data_avx2.cc
+        modules/audio_processing/aec3/matched_filter_avx2.cc
+        modules/audio_processing/aec3/adaptive_fir_filter_avx2.cc
+        modules/audio_processing/aec3/adaptive_fir_filter_erl_avx2.cc)
+  endif()
+  if(FSWTCH_APM_ENABLE_AGC2)
+    list(APPEND APM_AVX2_SRCS
+        modules/audio_processing/agc2/rnn_vad/vector_math_avx2.cc)
+  endif()
   target_sources(fswtch_apm PRIVATE ${APM_AVX2_SRCS})
   if(MSVC)
     # /arch:AVX2 also enables the FMA intrinsics these files use.
