@@ -92,7 +92,7 @@ let aec = EchoCanceller3::with_config(&cfg, 16_000, 1, 1)?;
 |-------|---------|---------|
 | `filter_refined_length_blocks` | 13 | adaptive filter length in 64-sample blocks (~4 ms); must cover the echo tail. Increase for large rooms / long paths. |
 | `filter_coarse_length_blocks` | 13 | coarse filter length (blocks); AEC3 clamps the initial refined/coarse lengths to <= this. |
-| `delay_headroom_samples` | 32 | delay-estimator headroom (samples); increase for large/variable render->capture delay. |
+| `delay_headroom_samples` | 32 | delay-estimator headroom (samples, max 5000 and within the buffer capacity); increase for large/variable render->capture delay. |
 | `ep_strength_default_len` | 0.83 | echo-path length prior (0..1); a known prior speeds convergence. |
 | `erle_min` | 1.0 | ERLE estimate floor (linear, not dB). |
 | `erle_max_l` | 4.0 | ERLE cap, low bands (linear; ~12 dB). |
@@ -118,31 +118,41 @@ aec.set_delay(600);                   // hint; update it if the path delay chang
 # Ok::<(), fswtch_rs_apm::Aec3Error>(())
 ```
 
-`set_delay` is only a hint to the internal estimator. To drive AEC3 from an external delay
-estimator instead, set `delay_use_external_delay_estimator(true)` and keep `set_delay` current.
+`set_delay` is only a hint to the internal estimator (it takes effect when the render-delay
+buffer resets); the widened matched-filter bank is what recovers long paths. To drive AEC3 from
+an external delay estimator instead, set `delay_use_external_delay_estimator(true)` and call
+`set_delay` before processing — WebRTC skips echo removal entirely until an external delay has
+been supplied. In that mode the calls must alternate strictly, one `analyze_render` per
+`process_capture` (otherwise `Aec3Error::FrameOrder`); WebRTC adds the call-count skew to the
+external delay without clamping it. Hints beyond the render-delay buffer capacity
+(`24 * delay_num_filters + 33` blocks) are clamped; raise `delay_num_filters` for longer paths.
 
 | Builder method | WebRTC default | Meaning |
 |---|---|---|
-| `delay_default_delay` | 5 | initial delay estimate, blocks of 4 ms |
-| `delay_down_sampling_factor` | 4 | estimator downsampling factor |
+| `delay_default_delay` | 5 | initial delay estimate, blocks of 4 ms; at most `24 * delay_num_filters + 33` |
+| `delay_down_sampling_factor` | 4 | estimator downsampling factor; must be 4 or 8 |
 | `delay_num_filters` | 5 | matched-filter bank width (search window) |
 | `delay_hysteresis_limit_blocks` | 1 | delay-switch hysteresis, blocks |
-| `delay_fixed_capture_delay_samples` | 0 | fixed capture-side delay, samples |
+| `delay_fixed_capture_delay_samples` | 0 | fixed capture-side delay, samples (max 5000) |
 | `delay_estimate_smoothing` | 0.7 | delay-estimate smoothing, [0,1] |
 | `delay_estimate_smoothing_delay_found` | 0.7 | smoothing after a reliable delay, [0,1] |
 | `delay_candidate_detection_threshold` | 0.2 | candidate threshold, [0,1] |
-| `delay_selection_thresholds(initial, converged)` | 5 / 20 | new-delay adoption thresholds, blocks |
+| `delay_selection_thresholds(initial, converged)` | 5 / 20 | new-delay adoption thresholds, blocks, each in [1,250] with initial <= converged |
 | `delay_use_external_delay_estimator` | false | skip the internal estimator |
+
+Out-of-range delay values are rejected: `EchoCanceller3::with_config` returns
+`Aec3Error::CreateFailed` rather than running an unsupported or unsafe estimator configuration.
 
 Verified acceptance case (16 kHz mono, echo gain 0.35, ERLE over 8–20 s):
 
 ```sh
-cargo test -p fswtch-rs-apm long_delay_cancellation_600_and_1100ms -- --nocapture
-# delay=600 ms tuned=true:  ERLE=62.9 dB, ~0.87 ms/frame (debug build)
-# delay=1100 ms tuned=true: ERLE=62.9 dB, ~0.87 ms/frame (debug build)
+cargo test -p fswtch-rs-apm long_delay_cancellation -- --nocapture
+# delay=600 ms:  ERLE=62.9 dB, ~0.87 ms/frame (debug build)
+# delay=1100 ms: ERLE=62.9 dB, ~0.87 ms/frame (debug build)
 ```
 
-The v1 C ABI (`fswtch_aec3_config_t` / `fswtch_aec3_create`) is unchanged. The new
+The v1 C ABI (`fswtch_aec3_config_t` / `fswtch_aec3_create`) keeps its original layout and entry
+points (non-finite or out-of-range tuning values are now rejected). The new
 `fswtch_aec3_config_v2_t` carries `struct_size` / `abi_version` and the delay fields; a NULL v1
 config is sample-identical to the v2 defaults (covered by a test).
 
@@ -235,7 +245,7 @@ provide `FREESWITCH_INCLUDE_DIR` + `FREESWITCH_LIB_DIR` (or pkg-config) for it.
 
 ## Verification
 
-- `cargo test -p fswtch-rs-apm --lib` — 42 unit tests, incl. `cancels_a_real_echo` (a synthetic
+- `cargo test -p fswtch-rs-apm --lib` — 49 unit tests, incl. `cancels_a_real_echo` (a synthetic
   broadband-noise echo is cancelled to **~67 dB ERLE** on aarch64, proving the wrapper feeds
   render/capture in sync), the 32 kHz two-band QMF path, the AEC3/NS/HPF suites, and the
   full-AGC2 adaptive/IVC/RNN-VAD/determinism/stability/NaN-rejection and 32/48 kHz process tests,

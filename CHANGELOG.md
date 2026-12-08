@@ -2,6 +2,36 @@
 
 All notable changes to this workspace.
 
+## 0.15.0
+
+Post-release review fixes for the new delay-estimator configuration.
+
+- **Breaking (Rust):** `Aec3Error` is now `#[non_exhaustive]` and gains
+  `ExternalDelayNotSet` and `FrameOrder`; downstream exhaustive matches need a
+  wildcard/extra arms. The severity matches a minor release because the new
+  external-estimator contract needs distinct errors.
+- The v1 C ABI remains layout- and entry-point-compatible.
+
+- Reject delay configs that could index the render-delay buffer out of bounds:
+  `default_delay` and `delay_headroom_samples` are checked against the buffer
+  capacity (`24 * num_filters + 33` blocks), `fixed_capture_delay_samples` is
+  capped at 5000, `down_sampling_factor` must be 4 or 8, and the selection
+  thresholds must be in `[1, 250]` with `initial <= converged`. WebRTC only
+  `RTC_DCHECK`s several of these (compiled out in Release).
+- Clamp `fswtch_aec3_set_audio_buffer_delay` to the same capacity, so negative
+  or oversized hints cannot store negative circular-buffer indices.
+- External-estimator mode now enforces its contract in the C ABI:
+  `process_capture` returns the new `FSWTCH_AEC3_E_NO_DELAY` (mapped to
+  `Aec3Error::ExternalDelayNotSet`) until `set_delay` is called, and
+  `FSWTCH_AEC3_E_ORDER` (mapped to `Aec3Error::FrameOrder`) unless render and
+  capture calls alternate one-to-one. This also covers handles adopted through
+  `from_raw`; without it WebRTC would skip echo removal or skew the delay.
+- The long-delay clamp test now verifies both bounds through
+  `get_metrics().delay_ms`; the acceptance tests are split so libtest
+  parallelizes. APM suite: 49 tests.
+- Docs: header status codes, external-mode pairing contract, buffer-capacity
+  limits, and clamping wording.
+
 ## 0.14.0
 
 - **AEC3 delay-estimator configuration is now exposed.** New C ABI

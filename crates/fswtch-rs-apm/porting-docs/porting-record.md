@@ -27,7 +27,8 @@ checking the port + future maintainers tracing the build decisions.
 
 The C ABI now has a v2 config (`fswtch_aec3_config_v2_t`) with `struct_size`/`abi_version`
 and the WebRTC `Delay` estimator fields; `fswtch_aec3_create_v2` is the new entry point and
-the v1 struct/create remain byte- and behavior-compatible. Rust `Config` uses v2 internally.
+the v1 struct/create keep their original layout and entry points (non-finite or out-of-range
+tuning values are now rejected). Rust `Config` uses v2 internally.
 
 ## Source
 

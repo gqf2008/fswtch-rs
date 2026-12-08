@@ -1,5 +1,7 @@
 #include "aec3_c_api.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <optional>
 
@@ -10,6 +12,7 @@
 #include "api/audio/neural_residual_echo_estimator.h"
 #include "api/environment/environment.h"
 #include "api/field_trials_view.h"
+#include "modules/audio_processing/aec3/aec3_common.h"
 #include "modules/audio_processing/aec3/echo_canceller3.h"
 #include "modules/audio_processing/audio_buffer.h"
 
@@ -58,10 +61,37 @@ bool IsValidV2(const fswtch_aec3_config_v2_t& c) {
   }
   // Reject values that would make the estimator allocate unbounded state or
   // divide by zero. The defaults are all far below these caps.
-  if (c.delay_down_sampling_factor == 0 || c.delay_num_filters == 0 ||
-      c.delay_down_sampling_factor > 64 || c.delay_num_filters > 256 ||
-      c.delay_default_delay > 10000 ||
-      c.delay_hysteresis_limit_blocks > 1000) {
+  if (c.delay_num_filters == 0 || c.delay_num_filters > 256 ||
+      c.delay_hysteresis_limit_blocks > 1000 ||
+      c.delay_fixed_capture_delay_samples > 5000 ||
+      c.delay_headroom_samples > 5000) {
+    return false;
+  }
+  // WebRTC's delay estimator only ships coefficient sets for these two
+  // decimation factors (`Decimator` selects the ds4/ds8 filters and merely
+  // RTC_DCHECKs the factor, which Release builds compile out);
+  // EchoCanceller3Config::Validate() resets anything else to 4. Reject
+  // instead of silently running an unsupported configuration.
+  if (c.delay_down_sampling_factor != 4 && c.delay_down_sampling_factor != 8) {
+    return false;
+  }
+  // `RenderDelayBufferImpl::Reset()` applies `default_delay` directly as the
+  // circular block buffer's read offset. Its capacity is
+  // `kMatchedFilterAlignmentShiftSizeSubBlocks * num_filters +
+  // kMatchedFilterWindowSizeSubBlocks + 1` blocks (the configured filter
+  // headroom cancels out). A larger delay stores a negative read index, and
+  // `BlockBuffer::OffsetIndex` then returns a negative position for small
+  // negative offsets, indexing the buffer out of bounds: its RTC_DCHECKs are
+  // compiled out in the Release build.
+  const size_t max_default_delay =
+      webrtc::kMatchedFilterAlignmentShiftSizeSubBlocks *
+          c.delay_num_filters +
+      webrtc::kMatchedFilterWindowSizeSubBlocks + 1;
+  if (c.delay_default_delay > max_default_delay) return false;
+  // `AecState::FilterDelay` can probe `GetBlock(-delay_headroom_samples/64)`, so the
+  // headroom must stay inside the same render-buffer capacity (0..5000 samples is
+  // WebRTC's own validated range; the buffer bound is stricter for small banks).
+  if (c.delay_headroom_samples / webrtc::kBlockSize > max_default_delay) {
     return false;
   }
   if (c.delay_estimate_smoothing < 0.0f ||
@@ -69,9 +99,17 @@ bool IsValidV2(const fswtch_aec3_config_v2_t& c) {
       c.delay_estimate_smoothing_delay_found < 0.0f ||
       c.delay_estimate_smoothing_delay_found > 1.0f ||
       c.delay_candidate_detection_threshold < 0.0f ||
-      c.delay_candidate_detection_threshold > 1.0f ||
-      c.delay_selection_threshold_initial < 0 ||
-      c.delay_selection_threshold_converged < 0) {
+      c.delay_candidate_detection_threshold > 1.0f) {
+    return false;
+  }
+  // EchoCanceller3Config::Validate() clamps these to [1, 250]; reject instead
+  // of running with thresholds the estimator was not designed for.
+  // MatchedFilterLagAggregator additionally requires initial <= converged.
+  if (c.delay_selection_threshold_initial < 1 ||
+      c.delay_selection_threshold_initial > 250 ||
+      c.delay_selection_threshold_converged < 1 ||
+      c.delay_selection_threshold_converged > 250 ||
+      c.delay_selection_threshold_initial > c.delay_selection_threshold_converged) {
     return false;
   }
   return true;
@@ -92,6 +130,14 @@ struct Aec3Handle {
   webrtc::StreamConfig render_cfg_;
   webrtc::StreamConfig capture_cfg_;
   const int sample_rate_hz_;
+  // External-delay-estimator mode: enforce the contract WebRTC's alignment path
+  // assumes (delay supplied, strict one-render-per-capture cadence). Its
+  // `AlignFromExternalDelay()` adds the render/capture call-count difference to
+  // the external delay without a capacity clamp, so asymmetric cadences would
+  // corrupt the circular-buffer indices. Atomics keep AnalyzeRender's documented
+  // concurrency with the capture side free of data races.
+  std::atomic<bool> external_delay_set_{false};
+  std::atomic<bool> render_pending_{false};
 
   Aec3Handle(int sample_rate_hz,
              size_t num_render_channels,
@@ -250,6 +296,13 @@ int32_t fswtch_aec3_analyze_render(fswtch_aec3_t* aec,
   auto* h = reinterpret_cast<Aec3Handle*>(aec);
   if (num_channels != h->render_cfg_.num_channels())
     return FSWTCH_AEC3_E_CHANNELS;
+  const bool external_delay_estimator =
+      h->config_.delay.use_external_delay_estimator;
+  if (external_delay_estimator) {
+    bool expected = false;
+    if (!h->render_pending_.compare_exchange_strong(expected, true))
+      return FSWTCH_AEC3_E_ORDER;
+  }
   try {
     // CopyFrom loads interleaved int16 -> deinterleaved float. Split is only valid
     // when num_bands > 1: AudioBuffer only creates `splitting_filter_` then, and
@@ -274,6 +327,15 @@ int32_t fswtch_aec3_process_capture(fswtch_aec3_t* aec,
   auto* h = reinterpret_cast<Aec3Handle*>(aec);
   if (num_channels != h->capture_cfg_.num_channels())
     return FSWTCH_AEC3_E_CHANNELS;
+  const bool external_delay_estimator =
+      h->config_.delay.use_external_delay_estimator;
+  if (external_delay_estimator) {
+    if (!h->external_delay_set_.load(std::memory_order_relaxed))
+      return FSWTCH_AEC3_E_NO_DELAY;
+    bool expected = true;
+    if (!h->render_pending_.compare_exchange_strong(expected, false))
+      return FSWTCH_AEC3_E_ORDER;
+  }
   try {
     // Full per-frame capture path APM uses: load -> split (only if >1 band) ->
     // analyze saturation -> remove echo -> merge (only if >1 band) -> write back.
@@ -296,8 +358,38 @@ int32_t fswtch_aec3_process_capture(fswtch_aec3_t* aec,
 void fswtch_aec3_set_audio_buffer_delay(fswtch_aec3_t* aec, int32_t delay_ms) {
   if (aec == nullptr)
     return;
-  reinterpret_cast<Aec3Handle*>(aec)->aec_.SetAudioBufferDelay(
-      static_cast<int>(delay_ms));
+  auto* h = reinterpret_cast<Aec3Handle*>(aec);
+  // In external-estimator mode `AlignFromExternalDelay()` applies this value to the
+  // circular render buffers without the MaxDelay clamp that `Reset()` uses, and a
+  // negative store can index those buffers before their start. Clamp the equivalent
+  // block delay so the net (headroom-adjusted) delay stays within the buffer
+  // capacity (24 blocks per matched filter + 33), mirroring `Reset()`'s external
+  // branch.
+  const int64_t fixed_samples =
+      static_cast<int64_t>(h->config_.delay.fixed_capture_delay_samples);
+  const int64_t max_blocks = static_cast<int64_t>(
+      webrtc::kMatchedFilterAlignmentShiftSizeSubBlocks *
+          h->config_.delay.num_filters +
+      webrtc::kMatchedFilterWindowSizeSubBlocks + 1);
+  const int64_t headroom_blocks = static_cast<int64_t>(
+      h->config_.delay.delay_headroom_samples / webrtc::kBlockSize);
+  // `EchoCanceller3::SetAudioBufferDelay` converts
+  // (delay_ms * 16 + fixed_capture_delay_samples) / kBlockSize to blocks.
+  // Keep the arithmetic signed: a negative delay_ms must clamp to the lower bound,
+  // not wrap through unsigned conversion.
+  constexpr int64_t kSamplesPerMs = 16;  // 16 kHz reference rate.
+  int64_t blocks =
+      (static_cast<int64_t>(delay_ms) * kSamplesPerMs + fixed_samples) /
+      static_cast<int64_t>(webrtc::kBlockSize);
+  blocks =
+      std::clamp<int64_t>(blocks, headroom_blocks, max_blocks + headroom_blocks);
+  // Convert back to the millisecond value SetAudioBufferDelay expects (rounding may
+  // land one block low, which only shortens the delay by one block and stays safe).
+  const int32_t clamped_ms = static_cast<int32_t>(
+      (blocks * static_cast<int64_t>(webrtc::kBlockSize) - fixed_samples) /
+      kSamplesPerMs);
+  h->aec_.SetAudioBufferDelay(static_cast<int>(clamped_ms));
+  h->external_delay_set_.store(true, std::memory_order_relaxed);
 }
 
 int32_t fswtch_aec3_active_processing(const fswtch_aec3_t* aec) {
