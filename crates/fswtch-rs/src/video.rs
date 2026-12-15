@@ -15,23 +15,24 @@ use std::ptr::NonNull;
 
 use crate::{Result, SwitchError, cstring, status_to_result, strdup_to_string, sys};
 
-/// The image format used by FreeSWITCH's image layer (`switch_img_fmt_t`, an alias of
-/// libvpx's `vpx_img_fmt_t`).
+/// The image format used by FreeSWITCH's image layer (`switch_img_fmt_t`). Since FreeSWITCH
+/// 1.11 the enum is declared directly in `switch_image.h`; earlier headers aliased libvpx's
+/// `vpx_img_fmt_t` through `switch_vpx.h`.
 ///
 /// Newtype wrapper so callers cannot mix it with other `u32` flags. Only the formats
 /// FreeSWITCH's image layer actually produces are exposed as associated constants;
-/// `from_raw` covers any other `vpx_img_fmt_*` value.
+/// `from_raw` covers any other `switch_img_fmt_*` value.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct ImageFormat(pub(crate) sys::switch_img_fmt_t);
 
 impl ImageFormat {
     /// No format (sentinel for an uninitialised image).
-    pub const NONE: Self = Self(sys::vpx_img_fmt_VPX_IMG_FMT_NONE);
+    pub const NONE: Self = Self(sys::switch_img_fmt_SWITCH_IMG_FMT_NONE);
     /// 8-bit YUV 4:2:0 — the format FreeSWITCH's video layer produces for H.26x codecs.
-    pub const I420: Self = Self(sys::vpx_img_fmt_VPX_IMG_FMT_I420);
+    pub const I420: Self = Self(sys::switch_img_fmt_SWITCH_IMG_FMT_I420);
     /// 16-bit YUV 4:2:0.
-    pub const I42016: Self = Self(sys::vpx_img_fmt_VPX_IMG_FMT_I42016);
+    pub const I42016: Self = Self(sys::switch_img_fmt_SWITCH_IMG_FMT_I42016);
 
     /// The raw `switch_img_fmt_t` value, for FFI.
     #[inline]
@@ -39,7 +40,7 @@ impl ImageFormat {
         self.0
     }
 
-    /// Wraps a raw format value (e.g. any `sys::vpx_img_fmt_*` constant).
+    /// Wraps a raw format value (e.g. any `sys::switch_img_fmt_*` constant).
     #[inline]
     pub(crate) const fn from_raw(v: sys::switch_img_fmt_t) -> Self {
         Self(v)
@@ -280,7 +281,8 @@ impl Image {
     /// Allocates a blank image of the given format and dimensions. The pixel buffer is owned by
     /// the image and freed on drop.
     ///
-    /// `fmt` is a `vpx_img_fmt` value (e.g. `sys::vpx_img_fmt_VPX_IMG_FMT_I420`). `align` is the
+    /// `fmt` is a `switch_img_fmt_t` value (e.g. `sys::switch_img_fmt_SWITCH_IMG_FMT_I420`). `align`
+    /// is the
     /// row alignment in bytes (a multiple of 16 is optimal; pass `1` for packed rows).
     pub fn alloc(fmt: ImageFormat, width: u32, height: u32, align: u32) -> Result<Self> {
         // SAFETY: A null `img` argument requests a fresh allocation, which is the owned path we
@@ -313,8 +315,8 @@ impl Image {
     /// copying pixel data. `x`/`y` are the top-left corner; `w`/`h` the extent. Returns
     /// `Err(GENERR)` if the rectangle lies outside the buffer.
     pub fn set_rect(&mut self, x: u32, y: u32, w: u32, h: u32) -> Result<()> {
-        // SAFETY: `self.raw` is a live image. The vpx convention is that a non-zero return
-        // indicates an invalid rectangle.
+        // SAFETY: `self.raw` is a live image. The image-layer convention is that a non-zero
+        // return indicates an invalid rectangle.
         let rc = unsafe { sys::switch_img_set_rect(self.raw.as_ptr(), x, y, w, h) };
         if rc == 0 {
             Ok(())

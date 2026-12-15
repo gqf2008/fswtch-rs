@@ -2,6 +2,44 @@
 
 All notable changes to this workspace.
 
+## 0.17.0
+
+- **Bundled headers upgraded to official FreeSWITCH v1.11.5.** `fswtch-rs-src`
+  now ships `freeswitch/src/include`, `freeswitch/libs/apr/include` and
+  `freeswitch/libs/libteletone/src` verbatim from the upstream `v1.11.5` tag
+  (commit `4bd5e80`); the previous baseline was `v1.11.0`. The vendored
+  speexdsp headers are unchanged (FreeSWITCH does not vendor speexdsp).
+  `fswtch-rs-src`'s crate docs record the baseline for future upgrades.
+- Bindgen results change accordingly: `switch_types.h` adds
+  `SWITCH_EVENT_CERT_RELOAD` immediately before `SWITCH_EVENT_ALL`, so
+  `SWITCH_EVENT_ALL` moves to 93 (was 92); new declarations appear for
+  `switch_channel_expand_variables_callback` / `switch_expand_variables_cb_t`,
+  `switch_loadable_module_dump_interface_allowlist`, `switch_is_ip_address`,
+  and `switch_stun_packet_verify_integrity` (plus
+  `SWITCH_STUN_ATTR_MESSAGE_INTEGRITY_SHA256`). `switch_core.h` gains
+  `dtls_client_cert_verify_t` (outside the `switch_.*` allowlist, so it does
+  not enter the bindings).
+- **Breaking (`fswtch-rs-sys` bindings only):** `switch_image.h` now declares
+  the image layer directly in the `switch_` namespace and `switch_vpx.h` is
+  gone, so `sys::vpx_img_fmt_VPX_IMG_FMT_*` becomes
+  `sys::switch_img_fmt_SWITCH_IMG_FMT_*`, `switch_img_raw_alloc` /
+  `switch_img_raw_wrap` / `switch_img_raw_free` replace the old `vpx_img_*`
+  declarations, and `switch_img_set_rect` moves from `switch_core_video.h` to
+  `switch_image.h` with the same signature. Upstream also renumbered the
+  packed `switch_img_fmt_t` discriminants (`SWITCH_IMAGE_ABI_VERSION` 4 → 5);
+  the safe `ImageFormat::{NONE,I420,I42016}` values (0, 258, 2306) are
+  unchanged. The safe `fswtch-rs` surface gains only
+  `EventType::CERT_RELOAD`, but `EventType::ALL` is now 93, so modules must
+  be built against the same 1.11.5 headers as the runtime they load into;
+  `video.rs` was updated to the new sys names.
+- Non-bundled builds (`FREESWITCH_INCLUDE_DIR`) now require FreeSWITCH
+  v1.11.5-or-later headers: `fswtch-rs` references `SWITCH_EVENT_CERT_RELOAD`
+  and the new `switch_img_fmt_*` names unconditionally, so pre-1.11.5
+  configured headers no longer compile against this release.
+- Verified with `cargo check --workspace --all-targets`, `cargo test
+  --workspace` (135 passed), `cargo clippy --workspace --all-targets` and
+  `cargo fmt --all --check`. All seven crates move to 0.17.0 together.
+
 ## 0.16.0
 
 - **Breaking (default features):** `fswtch-rs-apm` now defaults to `aec3`

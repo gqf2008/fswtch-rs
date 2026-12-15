@@ -108,7 +108,8 @@ The library crates build and their tests link without FreeSWITCH. The cdylib
 library is present (`FREESWITCH_LIB_DIR` or pkg-config). `cargo check` (no
 link) always works under the default headers-only `bundled` build.
 
-Bindings from a local FreeSWITCH install:
+Bindings from a local FreeSWITCH install (configured headers must be
+FreeSWITCH **v1.11.5** or later, matching the bundled header baseline):
 
 ```sh
 FREESWITCH_INCLUDE_DIR=/usr/include/freeswitch \

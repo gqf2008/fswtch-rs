@@ -125,6 +125,8 @@ impl EventType {
     pub const TEXT: Self = Self(sys::switch_event_types_t::SWITCH_EVENT_TEXT);
     pub const SHUTDOWN_REQUESTED: Self =
         Self(sys::switch_event_types_t::SWITCH_EVENT_SHUTDOWN_REQUESTED);
+    /// SSL/TLS certificate reload requested (FreeSWITCH 1.11+).
+    pub const CERT_RELOAD: Self = Self(sys::switch_event_types_t::SWITCH_EVENT_CERT_RELOAD);
     pub const ALL: Self = Self(sys::switch_event_types_t::SWITCH_EVENT_ALL);
 
     /// The raw `switch_event_types_t` value, for FFI.
