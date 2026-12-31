@@ -2,7 +2,7 @@
 
 All notable changes to this workspace.
 
-## Unreleased
+## 0.20.0
 
 - **New crate `fswtch-rs-tinyasr`**: standalone speech recognition wrapping the
   [`tinyasr`](https://github.com/dkaraush/tinyasr) crate (Zipformer2 INT4 transducer, 75
@@ -18,11 +18,11 @@ All notable changes to this workspace.
   (`Transcript { words, text, lang }`). Models are downloaded from Hugging Face
   (TelegramMessenger/TinyASR), not vendored; model tests run when `FSWTCH_RS_TINYASR_DIR` is
   set. The recognizer comes from the new `fswtch-rs-tinyasr-src` crate: upstream tinyasr's
-  Apache-2.0 source (commit `c2e03f26`) copied verbatim into the workspace — crates.io
-  `tinyasr` 0.1.0 is GPL-3.0-or-later and the upstream git repository carries ~2 GB of model
-  files, so neither is depended on. Because `cargo publish` refuses a
-  dependency without a version requirement, `fswtch-rs-tinyasr` is left out of the release
-  publish loop until an Apache-2.0 `tinyasr` release is on crates.io.
+  Apache-2.0 source (commit `c2e03f26`) copied verbatim into the workspace, so the wrapper
+  builds offline and is published together with it (the crates.io `tinyasr` 0.1.0 is
+  GPL-3.0-or-later, and the upstream git repository carries ~2 GB of model files).
+- All ten crates move to 0.20.0 together (two new crates: `fswtch-rs-tinyasr` and the
+  vendored `fswtch-rs-tinyasr-src`).
 
 ## 0.19.0
 

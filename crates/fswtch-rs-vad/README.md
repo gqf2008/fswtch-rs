@@ -16,7 +16,7 @@ Cargo features:
 - **`firered` (opt-in) — `FireRedVad`**: the previous FireRedVAD-Stream-VAD DFSMN engine on
   `candle` (CPU; `metal` feature for Metal). Kept for existing consumers and the 25 ms
   (400-sample) frame contract. Enable with
-  `fswtch-rs-vad = { version = "0.19", features = ["firered"] }` (add `metal` for GPU).
+  `fswtch-rs-vad = { version = "0.20", features = ["firered"] }` (add `metal` for GPU).
 
 All engines share `VadEvent`, `SpeechClip`, `VadParams` and the pure-Rust endpoint state machine.
 
