@@ -2,6 +2,61 @@
 
 All notable changes to this workspace.
 
+## 0.18.0
+
+- **Breaking default (`fswtch-rs-vad`): the default engine is now Silero VAD (v5/v6, 16 kHz
+  branch) in pure Rust; the FireRedVAD / candle engine is kept behind the new opt-in
+  `firered` feature.** The `silero` (default) feature reads `silero_vad.onnx` directly — an
+  ONNX protobuf weight reader plus the Silero inference graph (STFT conv → magnitude → 4
+  convs → LSTM → linear → sigmoid) ported from tinyasr's `onnx.rs` + `vad.rs`, with a small
+  dense-matrix kernel and no ML runtime. Candle / kaldi-native-fbank / serde are only pulled
+  in when `firered` is enabled.
+  - Default build: `FireRedVad` is replaced by `SileroVad` (`new` / `new_with_params` take
+    the `silero_vad.onnx` path or a directory containing it; `from_onnx_bytes` /
+    `from_onnx_bytes_with_params` load the bytes directly; `new_with_device` / `device` are
+    Silero-absent). The model chunk is **512 samples (32 ms)**; `SileroVad::new` uses the new
+    `VadParams::silero_default()` (6 / 12 chunks ≈ 192 ms / 384 ms).
+  - `firered` feature: restores `FireRedVad`, its 400-sample (25 ms) frame contract and the
+    original `VadParams::default()` (8 / 15 frames); `metal` now implies `firered`. Their
+    modules are public again as `config`, `conv`, `model`, `processor`, `tensor_utils`, and
+    the candle-based helpers as `firered_audio` (the public `audio` module is the new
+    candle-free `Vec<f32>` windowed-sinc resampler + symphonia decode). FireRed also gains
+    shared-model sessions matching Silero: `FireRedModel::from_path` /
+    `from_path_with_device`, `FireRedVad::from_model(Arc<FireRedModel>, params)`,
+    `FireRedVad::model` and `FireRedVad::shared_model`.
+  - Both engines share `VadEvent`, `SpeechClip`, `VadParams` and the pure-Rust endpoint
+    state machine, so enabling `firered` next to the default `silero` compiles both.
+  - `SileroModel` / `VadState` / `CHUNK` / `SAMPLE_RATE` / `FRAME_LENGTH_SAMPLE` are exported
+    under `silero` for callers that want per-chunk probabilities. One loaded model can drive
+    many concurrent sessions (`SileroModel` is `Send + Sync`, `chunk` takes `&self`): add
+    `SileroModel::from_file`, `SileroVad::from_model(Arc<SileroModel>, params)`,
+    `SileroVad::model` and `SileroVad::shared_model`.
+  - `fswtch_rs_vad::audio` helpers take the encoded bytes by value
+    (`decode_audio_to_mono(Vec<u8>)`, `resample_audio_from_bytes(Vec<u8>, _)`) instead of
+    copying them, and return an error when no packet could be decoded (a corrupt tail is
+    still tolerated, keeping the audio decoded so far). Runtime retuning
+    (`SileroVad::set_voice_ms` / `set_silence_ms`) is clamped to the same 10 000-frame bound
+    as `VadParams::validate`.
+- **Breaking (`fswtch-rs`): earshot moved to `fswtch-rs-vad`; the optional neural VAD engine of
+  `fswtch_rs::Vad` is now Silero.** `VadEngine::Earshot` and the `earshot` feature/dependency
+  are removed from `fswtch-rs`. `fswtch-rs-vad` gains a default-on `earshot` feature with
+  `EarshotVad`, `EARSHOT_FRAME_LENGTH_SAMPLE` / `EARSHOT_SAMPLE_RATE` and
+  `VadParams::earshot_default()` (16 ms frames; the old hysteresis maps to 13 / 32 frames with
+  `end_silence_ratio = 1.0`), using the shared `VadEvent`/`SpeechClip` endpoint pipeline.
+  - New `VadEngine::Silero(Arc<fswtch_rs_vad::SileroModel>)` behind the default `silero`
+    feature of `fswtch-rs` (optional dependency on `fswtch-rs-vad`, `default-features = false`,
+    `features = ["silero"]`). Load the model once with `SileroModel::from_file` (or
+    `from_onnx`) and share the `Arc` across concurrent `Vad` sessions.
+  - `VadEngine` is no longer `Copy` (it holds the shared model handle); it still implements
+    `Clone`, `Debug`, `PartialEq`/`Eq` (Silero variants compare by `Arc::ptr_eq`) and `Default`
+    (FreeSwitch). `Vad::process` maps Silero's `SpeechStarted`/`SpeechEnded` events onto
+    `START_TALKING`/`TALKING`/`STOP_TALKING`; `set_mode` / `set_param("voice_ms" |
+    "silence_ms" | "threshold")` map onto Silero's threshold and 32 ms chunk gates
+    (`min_voice_frames`, `look_back_frames` with `end_silence_ratio = 1.0`).
+  - Publish order changes: `fswtch-rs-vad` must be published before `fswtch-rs` (release
+    workflow, docs and the `cargo package` CI patch updated).
+- All seven crates move to 0.18.0 together.
+
 ## 0.17.0
 
 - **Bundled headers upgraded to official FreeSWITCH v1.11.5.** `fswtch-rs-src`

@@ -27,7 +27,7 @@ unwind across the FFI boundary into FreeSWITCH, and `fswtch_rs::sys` is kept
 | [`fswtch-rs-src`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-src) | Packaged FreeSWITCH headers for the default bundled build. |
 | [`fswtch-rs-apm`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-apm) | Safe wrappers over vendored WebRTC audio-processing C++ (AEC3 / HPF / NS / full AGC2). |
 | [`fswtch-rs-apm-sys`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-apm-sys) | Raw bindings to the vendored WebRTC audio-processing C++. |
-| [`fswtch-rs-vad`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-vad) | Standalone FireRedVAD streaming VAD inference (candle, CPU); no FreeSWITCH symbols. |
+| [`fswtch-rs-vad`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-vad) | Standalone streaming VAD: Silero VAD (v5/v6, pure Rust, default), earshot (default), and FireRedVAD (candle, `firered` feature); no FreeSWITCH symbols. |
 | [`fswtch-rs-rt`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-rt) | Process-shared tokio runtime (`dylib`) shared by deployable modules. |
 
 **Deployable modules** — cdylib endpoint interfaces built on `fswtch-rs` live
@@ -120,7 +120,7 @@ FREESWITCH_INCLUDE_DIR=/usr/include/freeswitch \
 
 - `bundled` *(default)* — bindings from packaged headers, no system FreeSWITCH.
 - `denoise` *(default)* — RNNoise AI denoising (`dsp::DenoiseStage`).
-- `earshot` *(default)* — neural VAD engine (`VadEngine::Earshot`).
+- `silero` *(default)* — Silero neural VAD engine (`VadEngine::Silero(Arc<SileroModel>)`, via `fswtch-rs-vad`); disable by rebuilding with `default-features = false, features = ["bundled"]` (add `denoise` if wanted) to keep only the FreeSwitch engine.
 - `live_fs` — enables tests that call the live FreeSWITCH C API (needs a real build via `FREESWITCH_LIB_DIR` or pkg-config).
 
 MSRV: **Rust 1.95**.

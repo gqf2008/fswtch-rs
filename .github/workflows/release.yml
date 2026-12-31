@@ -42,8 +42,8 @@ jobs:
           set -euo pipefail
           version=$(cargo metadata --no-deps --format-version 1 \
             | jq -r '.packages[] | select(.name == "fswtch-rs") | .version')
-          for crate in fswtch-rs-src fswtch-rs-sys fswtch-rs \
-                       fswtch-rs-apm-sys fswtch-rs-apm fswtch-rs-vad fswtch-rs-rt; do
+          for crate in fswtch-rs-src fswtch-rs-sys fswtch-rs-vad fswtch-rs \
+                       fswtch-rs-apm-sys fswtch-rs-apm fswtch-rs-rt; do
             code=$(curl -s -o /dev/null -w '%{http_code}' \
               -H 'User-Agent: fswtch-rs-release' \
               "https://crates.io/api/v1/crates/$crate/$version")

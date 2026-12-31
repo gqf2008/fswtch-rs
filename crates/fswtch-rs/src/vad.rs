@@ -6,49 +6,99 @@
 //!
 //! - [`VadEngine::FreeSwitch`] — FreeSWITCH's built-in `switch_vad_t` (energy / fvad). Accepts
 //!   8/16/32/48 kHz. The historical default.
-//! - [`VadEngine::Earshot`] — [`earshot`](https://crates.io/crates/earshot), a pure-Rust neural
-//!   VAD. Its model is trained at 16 kHz / 256-sample (16 ms) frames, so non-16 kHz input is
-//!   transparently resampled to 16 kHz with [`crate::Resample`] (FreeSWITCH's resampler); at 16 kHz
-//!   the engine touches no FreeSWITCH symbol.
+//! - [`VadEngine::Silero`] — the standalone Silero VAD (v5/v6, 16 kHz) engine from
+//!   [`fswtch_rs_vad::SileroVad`] (a pure-Rust runtime with no ML runtime). The model is supplied
+//!   as an `Arc<SileroModel>` so one parsed model can drive many concurrent `Vad` sessions. Its
+//!   model runs on 512-sample (32 ms) chunks at 16 kHz, so non-16 kHz input is transparently
+//!   resampled to 16 kHz with [`crate::Resample`] (FreeSWITCH's resampler); at 16 kHz the engine
+//!   touches no additional FreeSWITCH symbol.
 //!
 //! Both engines share an identical API surface — [`Vad::process`] returns [`VadState`] transitions
 //! for either — so callers can switch engines by changing one constructor argument.
 //!
 //! # Feature gating & inherent FS coupling
 //!
-//! The earshot engine (the `earshot` dependency, [`VadEngine::Earshot`], [`Vad`]'s earshot backend)
-//! is gated behind the **`earshot`** feature (on by default). Disable it (`default-features = false`)
-//! to ship only the FreeSwitch engine without compiling earshot.
+//! The Silero engine (the `fswtch-rs-vad` dependency, [`VadEngine::Silero`], [`Vad`]'s Silero
+//! backend) is gated behind the **`silero`** feature (on by default). Disable it
+//! (`default-features = false`) to ship only the FreeSwitch engine without compiling
+//! `fswtch-rs-vad`.
 //!
 //! The FreeSwitch engine is always compiled, so `Vad` always references `switch_vad_*` symbols
 //! (`with_engine`/`process`/`Drop` each carry the FreeSwitch arm in one function body). This means
-//! the `Vad`-level earshot path is *not* FreeSWITCH-link-free: even an earshot-only `Vad` drags in
+//! the `Vad`-level Silero path is *not* FreeSWITCH-link-free: even a Silero-only `Vad` drags in
 //! `switch_vad_init`/`switch_vad_process`/`switch_vad_destroy` via those shared method bodies. This
 //! is inherent to unifying both engines behind one `Vad` + enum API (a deliberate tradeoff against a
 //! per-engine-type or trait-object design with vtable indirection on the hot path). For a truly
-//! FreeSWITCH-free neural VAD, use the [`earshot`](https://crates.io/crates/earshot) crate directly;
-//! the `live_fs`-gated earshot integration tests document this constraint.
+//! FreeSWITCH-free VAD, use `fswtch-rs-vad` directly (`SileroVad`, `EarshotVad`,
+//! `FireRedVad`).
+//!
+//! # Migrated from earshot
+//!
+//! The former `VadEngine::Earshot` backend (and the `earshot` feature/dependency) moved to
+//! `fswtch-rs-vad` as its own engine (`EarshotVad`, `earshot` feature there). Here the optional
+//! neural engine is Silero.
 
 use std::ffi::CString;
 use std::fmt;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 
+#[cfg(feature = "silero")]
+use std::sync::Arc;
+
+#[cfg(feature = "silero")]
+use fswtch_rs_vad::{SileroModel, SileroVad, VadEvent, VadParams};
+
 use crate::{Result, SwitchError, cstring, sys};
 
 /// Selects the VAD engine backing a [`Vad`].
 ///
 /// Pass to [`Vad::with_engine`]; [`Vad::new`] uses [`VadEngine::default`] (FreeSwitch).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+///
+/// `VadEngine` is `Clone` (not `Copy` when the `silero` feature holds its shared model handle).
+#[derive(Clone, Default)]
 pub enum VadEngine {
     /// FreeSWITCH's built-in `switch_vad_t` (energy / fvad). Accepts 8/16/32/48 kHz.
     #[default]
     FreeSwitch,
-    /// earshot — pure-Rust neural VAD. 16 kHz model; non-16 kHz input is resampled to 16 kHz.
+    /// Silero VAD (v5/v6, 16 kHz) from `fswtch-rs-vad`. 16 kHz model; non-16 kHz input is
+    /// resampled to 16 kHz. The `Arc<SileroModel>` can be shared across concurrent `Vad`s.
     ///
-    /// Only available with the `earshot` feature (on by default).
-    #[cfg(feature = "earshot")]
-    Earshot,
+    /// Only available with the `silero` feature (on by default).
+    #[cfg(feature = "silero")]
+    Silero(Arc<SileroModel>),
+}
+
+impl PartialEq for VadEngine {
+    fn eq(&self, other: &Self) -> bool {
+        #[cfg(feature = "silero")]
+        {
+            match (self, other) {
+                (VadEngine::FreeSwitch, VadEngine::FreeSwitch) => true,
+                (VadEngine::Silero(a), VadEngine::Silero(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
+        }
+        #[cfg(not(feature = "silero"))]
+        {
+            matches!(
+                (self, other),
+                (VadEngine::FreeSwitch, VadEngine::FreeSwitch)
+            )
+        }
+    }
+}
+
+impl Eq for VadEngine {}
+
+impl fmt::Debug for VadEngine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            VadEngine::FreeSwitch => f.write_str("FreeSwitch"),
+            #[cfg(feature = "silero")]
+            VadEngine::Silero(_) => f.write_str("Silero(..)"),
+        }
+    }
 }
 
 /// The outcome of feeding a frame of audio into [`Vad::process`], or the VAD's current state.
@@ -127,13 +177,13 @@ impl fmt::Display for VadState {
 /// [`Drop`]. Feed PCM frames in with [`process`](Self::process) and read the resulting [`VadState`].
 ///
 /// `process` (and the other state-mutating methods) take `&mut self`: both engines mutate internal
-/// state — FreeSwitch through its FFI handle, earshot through its detector + hysteresis. The type
-/// is `!Send` / `!Sync`; use it from a single thread (or task) as FreeSWITCH's media thread model
-/// already requires.
+/// state — FreeSwitch through its FFI handle, Silero through its streaming chunk buffer + LSTM
+/// state. The type is `!Send` / `!Sync`; use it from a single thread (or task) as FreeSWITCH's
+/// media thread model already requires.
 pub struct Vad {
     backend: VadBackend,
     // The *effective* rate (0 → 8000, matching `switch_vad_init`); used for frame math in
-    // `speech_segments` and to drive the earshot resampler (rate != 16000 → resample).
+    // `speech_segments` and to drive the Silero resampler (rate != 16000 → resample).
     sample_rate: u32,
     channels: i32,
     // Not thread-safe; both backends mutate state through `&mut self`.
@@ -144,12 +194,11 @@ pub struct Vad {
 enum VadBackend {
     /// FreeSWITCH `switch_vad_t`. Owned: `Drop` calls `switch_vad_destroy`.
     FreeSwitch(NonNull<sys::switch_vad_t>),
-    /// earshot neural VAD. `inner` is pure-Rust (16 kHz); boxed because `earshot::Detector`
-    /// (~5 KiB) would otherwise inflate this enum variant (clippy::large_enum_variant).
+    /// Silero neural VAD. `inner` is pure-Rust (16 kHz); boxed to keep this enum small.
     /// `resampler` resamples input → 16 kHz when `sample_rate != 16000` (FreeSWITCH's resampler).
-    #[cfg(feature = "earshot")]
-    Earshot {
-        inner: Box<EarshotInner>,
+    #[cfg(feature = "silero")]
+    Silero {
+        inner: Box<SileroInner>,
         resampler: Option<crate::Resample>,
         /// Reused downmix scratch for `channels > 1` input.
         mono_scratch: Vec<i16>,
@@ -169,7 +218,7 @@ impl Vad {
     ///
     /// `sample_rate` is typically `8000`, `16000`, `32000`, or `48000`; `channels` is usually
     /// `1` (mono). Returns [`crate::SwitchError`](`crate::GENERR`) if the FreeSwitch engine fails
-    /// to allocate, or if the earshot engine cannot build its resampler.
+    /// to allocate, or if the Silero engine cannot build its resampler or detector.
     pub fn with_engine(sample_rate: i32, channels: i32, engine: VadEngine) -> Result<Self> {
         // `switch_vad_init` substitutes 8000 for a zero/negative rate; mirror that so the frame
         // math in `speech_segments` agrees with the rate the detector actually runs at.
@@ -188,20 +237,16 @@ impl Vad {
                     .map(VadBackend::FreeSwitch)
                     .ok_or(SwitchError(crate::GENERR))?
             }
-            #[cfg(feature = "earshot")]
-            VadEngine::Earshot => {
+            #[cfg(feature = "silero")]
+            VadEngine::Silero(model) => {
                 // 16 kHz → no resampling; any other rate → resample to the 16 kHz the model needs.
-                let resampler = if rate == EARSHOT_RATE {
+                let resampler = if rate == SILERO_RATE {
                     None
                 } else {
-                    Some(crate::Resample::with_default_quality(
-                        rate,
-                        EARSHOT_RATE,
-                        1,
-                    )?)
+                    Some(crate::Resample::with_default_quality(rate, SILERO_RATE, 1)?)
                 };
-                VadBackend::Earshot {
-                    inner: Box::new(EarshotInner::new()),
+                VadBackend::Silero {
+                    inner: Box::new(SileroInner::new(model)?),
                     resampler,
                     mono_scratch: Vec::new(),
                 }
@@ -215,14 +260,14 @@ impl Vad {
         })
     }
 
-    /// The raw `switch_vad_t` pointer for the FreeSwitch engine, or null for the earshot engine
+    /// The raw `switch_vad_t` pointer for the FreeSwitch engine, or null for the Silero engine
     /// (which has no FreeSWITCH handle). Escape hatch for direct FFI; prefer the safe API.
     #[inline]
     pub(crate) fn as_ptr(&self) -> *mut sys::switch_vad_t {
         match &self.backend {
             VadBackend::FreeSwitch(raw) => raw.as_ptr(),
-            #[cfg(feature = "earshot")]
-            VadBackend::Earshot { .. } => std::ptr::null_mut(),
+            #[cfg(feature = "silero")]
+            VadBackend::Silero { .. } => std::ptr::null_mut(),
         }
     }
 
@@ -230,20 +275,20 @@ impl Vad {
     ///
     /// `pcm` is a slice of signed 16-bit samples (`int16_t`). For the FreeSwitch engine,
     /// `samples` passed to the FFI is `pcm.len()` and the buffer may be read/written in place.
-    /// For the earshot engine, `pcm` is downmixed to mono when `channels > 1`, resampled to
-    /// 16 kHz when the configured rate is not 16 kHz, then scored in 256-sample (16 ms) frames;
-    /// the returned [`VadState`] is the last frame's state (hysteresis-emitted `START_TALKING` /
-    /// `TALKING` / `STOP_TALKING`, or `NONE`). Both engines honor the same single-frame contract:
-    /// feed small frames (as [`speech_segments`](Self::speech_segments) does) to avoid missing a
-    /// mid-buffer transition.
+    /// For the Silero engine, `pcm` is downmixed to mono when `channels > 1`, resampled to
+    /// 16 kHz when the configured rate is not 16 kHz, then scored in 512-sample (32 ms) chunks
+    /// (buffered across calls); the returned [`VadState`] is the transition reported by the last
+    /// completed chunk (`START_TALKING` / `TALKING` / `STOP_TALKING`, or `NONE`). Both engines
+    /// honor the same single-frame contract: feed small frames (as
+    /// [`speech_segments`](Self::speech_segments) does) to avoid missing a mid-buffer transition.
     ///
     /// # Buffer mutation (asymmetric across engines)
     ///
     /// The `&mut [i16]` borrow covers the worst case, but in-place mutation is engine/rate
     /// dependent: the FreeSwitch engine may write `pcm` (its C API takes `int16_t *`), and the
-    /// earshot engine *only* when the configured rate is not 16 kHz (because
+    /// Silero engine *only* when the configured rate is not 16 kHz (because
     /// [`Resample::process`](crate::Resample::process) takes a non-const source). At 16 kHz / mono
-    /// the earshot engine merely reads `pcm`. Callers should not rely on `pcm` being preserved.
+    /// the Silero engine merely reads `pcm`. Callers should not rely on `pcm` being preserved.
     pub fn process(&mut self, pcm: &mut [i16]) -> VadState {
         match &mut self.backend {
             VadBackend::FreeSwitch(raw) => {
@@ -254,8 +299,8 @@ impl Vad {
                 };
                 VadState::from_raw(state)
             }
-            #[cfg(feature = "earshot")]
-            VadBackend::Earshot {
+            #[cfg(feature = "silero")]
+            VadBackend::Silero {
                 inner,
                 resampler,
                 mono_scratch,
@@ -268,13 +313,13 @@ impl Vad {
                     mono_scratch.as_mut_slice()
                 };
                 // 2. feed at 16 kHz: direct, or via the resampler for non-16 kHz input.
-                if self.sample_rate == EARSHOT_RATE {
+                if self.sample_rate == SILERO_RATE {
                     inner.process_16k(mono)
                 } else {
-                    // SAFETY-ish: `resampler` is `Some` iff `sample_rate != 16000` (see `with_engine`).
+                    // `resampler` is `Some` iff `sample_rate != 16000` (see `with_engine`).
                     let res = resampler
                         .as_mut()
-                        .expect("earshot resampler allocated when rate != 16000");
+                        .expect("silero resampler allocated when rate != 16000");
                     let out16 = res.process(mono);
                     inner.process_16k(out16)
                 }
@@ -289,13 +334,13 @@ impl Vad {
                 // SAFETY: `raw` is a live VAD.
                 unsafe { sys::switch_vad_reset(raw.as_ptr()) };
             }
-            #[cfg(feature = "earshot")]
-            VadBackend::Earshot {
+            #[cfg(feature = "silero")]
+            VadBackend::Silero {
                 inner, resampler, ..
             } => {
                 inner.reset();
-                // Drop the resampler's Speex filter history too: otherwise the first frames after
-                // a reset are filtered with the previous stream's state.
+                // Drop the resampler's filter history too: otherwise the first frames after a
+                // reset are filtered with the previous stream's state.
                 if let Some(resampler) = resampler {
                     resampler.reset();
                 }
@@ -311,8 +356,8 @@ impl Vad {
                 let state = unsafe { sys::switch_vad_get_state(raw.as_ptr()) };
                 VadState::from_raw(state)
             }
-            #[cfg(feature = "earshot")]
-            VadBackend::Earshot { inner, .. } => inner.state(),
+            #[cfg(feature = "silero")]
+            VadBackend::Silero { inner, .. } => inner.state(),
         }
     }
 
@@ -325,7 +370,7 @@ impl Vad {
     /// - `2`: aggressive
     /// - `3`: very aggressive
     ///
-    /// For the earshot engine there is no fvad mode; `mode` is mapped to a score threshold
+    /// For the Silero engine there is no fvad mode; `mode` is mapped to a score threshold
     /// instead (higher mode = stricter, higher threshold): `-1`/`0` → 0.50, `1` → 0.55,
     /// `2` → 0.60, `3`+ → 0.65.
     ///
@@ -341,8 +386,8 @@ impl Vad {
                     Err(SwitchError(crate::GENERR))
                 }
             }
-            #[cfg(feature = "earshot")]
-            VadBackend::Earshot { inner, .. } => {
+            #[cfg(feature = "silero")]
+            VadBackend::Silero { inner, .. } => {
                 let threshold = match mode {
                     -1 | 0 => 0.50,
                     1 => 0.55,
@@ -358,17 +403,20 @@ impl Vad {
     /// Sets a named VAD parameter to an integer value.
     ///
     /// `key` is a NUL-free C string (interior NULs map to [`crate::SwitchError`](`crate::GENERR`)).
-    /// For the FreeSwitch engine the value type is `int` (`switch_vad_set_param`). For the earshot
+    /// For the FreeSwitch engine the value type is `int` (`switch_vad_set_param`). For the Silero
     /// engine, the recognized keys are:
-    /// - `"voice_ms"` — onset required before `START_TALKING` (ms; both engines).
-    /// - `"silence_ms"` — trailing silence before `STOP_TALKING` (ms; both engines).
-    /// - `"threshold"` — earshot score threshold in **thousandths** (e.g. `500` → `0.5`).
+    /// - `"voice_ms"` — onset required before `START_TALKING` (ms), mapped to
+    ///   `min_voice_frames = ceil(ms / 32 ms)` Silero chunks (at least one).
+    /// - `"silence_ms"` — trailing silence before `STOP_TALKING` (ms), mapped to
+    ///   `look_back_frames = ceil(ms / 32 ms)` with `end_silence_ratio = 1.0` (speech ends after
+    ///   that many consecutive silent chunks).
+    /// - `"threshold"` — Silero score threshold in **thousandths** (e.g. `500` → `0.5`).
     ///
     /// Unknown keys are accepted (no-op) and return `Ok(())`.
     ///
     /// # `threshold` vs `set_mode` — two scales for one knob
     ///
-    /// earshot's score threshold can be set two ways and they use **different units**:
+    /// Silero's score threshold can be set two ways and they use **different units**:
     /// [`set_mode`](Self::set_mode) sets it to an absolute float (0.50 / 0.55 / 0.60 / 0.65 by
     /// aggressiveness), while `set_param("threshold", v)` interprets `v` as **thousandths**
     /// (`500` → `0.5`). `set_mode` runs last-wins only if called after `set_param`. Mind the
@@ -383,8 +431,8 @@ impl Vad {
                 // `switch_vad_set_param` returns void, so there is no status to map.
                 Ok(())
             }
-            #[cfg(feature = "earshot")]
-            VadBackend::Earshot { inner, .. } => {
+            #[cfg(feature = "silero")]
+            VadBackend::Silero { inner, .. } => {
                 match key.as_ref() {
                     "voice_ms" => inner.set_voice_ms(val.max(0) as u32),
                     "silence_ms" => inner.set_silence_ms(val.max(0) as u32),
@@ -410,12 +458,12 @@ impl Vad {
     /// for a call state machine, but loose for slicing audio to feed an LLM/ASR. This method
     /// runs that coarse detector, then [`snap_segments`] each result: start moved back to the
     /// speech onset, trailing silence trimmed, using a per-segment floor of peak − 30 dB. The
-    /// earshot engine applies the same hysteresis shape (configurable via [`set_param`]) and
+    /// Silero engine applies the same onset/endpoint shape (configurable via [`set_param`]) and
     /// benefits identically from snapping.
     ///
     /// `frame_ms` must be a value the detector accepts (10/20/30 when fvad is enabled via
-    /// [`set_mode`](Self::set_mode); any when on the native energy path; any for earshot, which
-    /// re-frames internally to 16 ms). Segment bounds are in **samples**; use
+    /// [`set_mode`](Self::set_mode); any when on the native energy path; any for Silero, which
+    /// re-frames internally to 32 ms chunks). Segment bounds are in **samples**; use
     /// [`SpeechSegment::duration_ms`] / [`SpeechSegment::samples`].
     ///
     /// [`set_param`]: Self::set_param
@@ -449,10 +497,10 @@ impl Vad {
             let st = self.process(&mut scratch);
             let end = (off + frame).min(pcm.len());
             // Track the speaking *category* rather than exact START/STOP equality: one `process`
-            // call can span several internal 16 ms earshot frames (e.g. `speech_segments` with
-            // 20/30 ms frames) and only returns the last frame's state, so an earlier frame's
-            // START/STOP would otherwise be lost and the utterance dropped or merged. `ERROR`
-            // and unknown states remain ignored, as before.
+            // call can span several internal Silero chunks (e.g. `speech_segments` with 20/30 ms
+            // frames) and only returns the last chunk's state, so an earlier chunk's START/STOP
+            // would otherwise be lost and the utterance dropped or merged. `ERROR` and unknown
+            // states remain ignored, as before.
             let talking = st.is_talking();
             let not_talking = st == VadState::NONE || st == VadState::STOP_TALKING;
             if talking && !in_speech {
@@ -483,9 +531,9 @@ impl Vad {
 
 impl Drop for Vad {
     fn drop(&mut self) {
-        // Only the FreeSwitch engine owns a C handle that must be destroyed; the earshot variant's
-        // fields (detector / `Option<Resample>` / `Vec`) drop themselves (the Earshot arm is a
-        // no-op, present only for exhaustiveness when the `earshot` feature is on).
+        // Only the FreeSwitch engine owns a C handle that must be destroyed; the Silero variant's
+        // fields (detector / `Option<Resample>` / `Vec`) drop themselves (the Silero arm is a
+        // no-op, present only for exhaustiveness when the `silero` feature is on).
         match &mut self.backend {
             VadBackend::FreeSwitch(raw) => {
                 // SAFETY: `raw` owns exactly one `switch_vad_t`, and `switch_vad_destroy` takes the
@@ -494,8 +542,8 @@ impl Drop for Vad {
                 let mut ptr = raw.as_ptr();
                 unsafe { sys::switch_vad_destroy(&mut ptr) };
             }
-            #[cfg(feature = "earshot")]
-            VadBackend::Earshot { .. } => {}
+            #[cfg(feature = "silero")]
+            VadBackend::Silero { .. } => {}
         }
     }
 }
@@ -504,8 +552,8 @@ impl fmt::Debug for Vad {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let engine = match &self.backend {
             VadBackend::FreeSwitch(_) => "freeswitch",
-            #[cfg(feature = "earshot")]
-            VadBackend::Earshot { .. } => "earshot",
+            #[cfg(feature = "silero")]
+            VadBackend::Silero { .. } => "silero",
         };
         f.debug_struct("Vad")
             .field("engine", &engine)
@@ -516,129 +564,69 @@ impl fmt::Debug for Vad {
     }
 }
 
-/// earshot's model: 16 kHz, 256-sample (16 ms) frames — taken from earshot's own exported
-/// constants so the wrapper cannot drift from the model geometry on a dependency upgrade.
-#[cfg(feature = "earshot")]
-const EARSHOT_RATE: u32 = earshot::SAMPLE_RATE as u32;
-#[cfg(feature = "earshot")]
-const EARSHOT_FRAME: usize = earshot::FRAME_SIZE;
+/// Silero's model geometry: 16 kHz, 512-sample (32 ms) chunks — taken from `fswtch-rs-vad`'s
+/// exported constants so the wrapper cannot drift from the runtime.
+#[cfg(feature = "silero")]
+const SILERO_RATE: u32 = fswtch_rs_vad::SAMPLE_RATE as u32;
 
-/// Pure-Rust earshot VAD core: scores 16 kHz mono PCM in 256-sample frames and emits
-/// [`VadState`] transitions via a FreeSWITCH-style hysteresis.
-///
-/// This type deliberately holds **no** FreeSWITCH handle (the resampler lives in
-/// [`VadBackend::Earshot`], not here), so it carries no FFI symbols and is fully testable without
-/// a linked FreeSWITCH.
-#[cfg(feature = "earshot")]
-struct EarshotInner {
-    detector: earshot::Detector,
-    /// 16 kHz mono staging buffer, drained in `EARSHOT_FRAME`-sample chunks.
-    stage: Vec<i16>,
-    /// Hysteresis state.
-    in_speech: bool,
-    onset_accum: u32,
-    silence_accum: u32,
+/// Pure-Rust Silero VAD core adapted to [`VadState`]: feeds 16 kHz mono PCM into
+/// [`fswtch_rs_vad::SileroVad`] and maps its `SpeechStarted` / `SpeechEnded` events onto the
+/// FreeSWITCH state transitions.
+#[cfg(feature = "silero")]
+struct SileroInner {
+    vad: SileroVad,
     state: VadState,
-    /// Config (set via `Vad::set_param` / `set_mode`).
-    threshold: f32,
-    voice_samples: u32,
-    silence_samples: u32,
+    in_speech: bool,
 }
 
-#[cfg(feature = "earshot")]
-impl EarshotInner {
-    /// New core with FreeSWITCH-mirroring defaults: threshold 0.5, voice_ms 200, silence_ms 500.
-    fn new() -> Self {
-        Self {
-            detector: earshot::Detector::default(),
-            stage: Vec::with_capacity(EARSHOT_FRAME * 2),
-            in_speech: false,
-            onset_accum: 0,
-            silence_accum: 0,
+#[cfg(feature = "silero")]
+impl SileroInner {
+    fn new(model: Arc<SileroModel>) -> Result<Self> {
+        let vad = SileroVad::from_model(model, VadParams::silero_default())
+            .map_err(|_| SwitchError(crate::GENERR))?;
+        Ok(Self {
+            vad,
             state: VadState::NONE,
-            threshold: 0.5,
-            voice_samples: 200 * EARSHOT_RATE / 1000,
-            silence_samples: 500 * EARSHOT_RATE / 1000,
-        }
+            in_speech: false,
+        })
     }
 
-    /// Feeds 16 kHz mono PCM, accumulating into 256-sample frames and running the hysteresis;
-    /// returns the state of the last fully processed frame (or the current state if no full frame
-    /// was completed this call).
+    /// Feeds 16 kHz mono PCM (any length; `SileroVad` buffers to 512-sample chunks) and returns
+    /// the state of the last completed chunk.
     fn process_16k(&mut self, mono: &[i16]) -> VadState {
-        self.stage.extend_from_slice(mono);
-        let mut last = self.state;
-        let mut consumed = 0;
-        while self.stage.len() >= consumed + EARSHOT_FRAME {
-            let score = self
-                .detector
-                .predict(&self.stage[consumed..consumed + EARSHOT_FRAME])
-                .as_f32();
-            last = self.step(score);
-            consumed += EARSHOT_FRAME;
-        }
-        if consumed > 0 {
-            // Compact once: draining inside the loop would memmove the unconsumed tail for every
-            // frame, which is quadratic when a caller feeds a large block in one `process` call.
-            self.stage.drain(..consumed);
-        }
-        self.state = last;
-        last
-    }
-
-    /// One hysteresis step given a 256-sample frame's score. Mirrors FreeSWITCH's
-    /// `START_TALKING` → `TALKING` → `STOP_TALKING` semantics.
-    ///
-    /// # Onset sensitivity (validate before barge-in/turn use)
-    ///
-    /// During onset a single frame scoring below `threshold` **hard-resets** `onset_accum` to
-    /// zero. Real neural VAD scores dip below threshold mid-utterance, so one 16 ms dip inside the
-    /// `voice_ms` window discards all accumulated onset — making `START_TALKING` more jittery /
-    /// later-firing than FreeSWITCH's gradual hangover. This is a deliberate, predictable
-    /// simplification. Before relying on it for barge-in or turn detection, **validate against real
-    /// speech clips** and tune `voice_ms` / `threshold` accordingly (or consider a decay-based
-    /// onset if sustained robustness is needed).
-    fn step(&mut self, score: f32) -> VadState {
-        let voice = score >= self.threshold;
-        if !self.in_speech {
-            if voice {
-                self.onset_accum += EARSHOT_FRAME as u32;
-                if self.onset_accum >= self.voice_samples {
-                    self.in_speech = true;
-                    self.onset_accum = 0;
-                    self.silence_accum = 0;
-                    VadState::START_TALKING
+        match self.vad.detect_frame(mono) {
+            Ok(events) => {
+                let mut state = if self.in_speech {
+                    VadState::TALKING
                 } else {
                     VadState::NONE
+                };
+                for ev in events {
+                    match ev {
+                        VadEvent::SpeechStarted => {
+                            self.in_speech = true;
+                            state = VadState::START_TALKING;
+                        }
+                        VadEvent::SpeechEnded(_) => {
+                            self.in_speech = false;
+                            state = VadState::STOP_TALKING;
+                        }
+                    }
                 }
-            } else {
-                // A non-voice frame resets the onset accumulator (simple, predictable hysteresis).
-                self.onset_accum = 0;
-                VadState::NONE
+                self.state = state;
+                state
             }
-        } else if voice {
-            self.silence_accum = 0;
-            VadState::TALKING
-        } else {
-            self.silence_accum += EARSHOT_FRAME as u32;
-            if self.silence_accum >= self.silence_samples {
-                self.in_speech = false;
-                self.onset_accum = 0;
-                self.silence_accum = 0;
-                VadState::STOP_TALKING
-            } else {
-                VadState::TALKING
+            Err(_) => {
+                self.state = VadState::ERROR;
+                VadState::ERROR
             }
         }
     }
 
     fn reset(&mut self) {
-        self.detector.reset();
-        self.stage.clear();
-        self.in_speech = false;
-        self.onset_accum = 0;
-        self.silence_accum = 0;
+        self.vad.reset();
         self.state = VadState::NONE;
+        self.in_speech = false;
     }
 
     fn state(&self) -> VadState {
@@ -646,27 +634,21 @@ impl EarshotInner {
     }
 
     fn set_threshold(&mut self, threshold: f32) {
-        self.threshold = threshold;
+        self.vad.set_threshold(threshold);
     }
 
     fn set_voice_ms(&mut self, voice_ms: u32) {
-        // u64 math: `voice_ms * EARSHOT_RATE` overflows u32 for voice_ms > 268_435 (~4.5 min —
-        // reachable via `Vad::set_param`, which forwards any non-negative i32). Clamp instead of
-        // wrapping: a wrapped near-zero value would make the onset hysteresis fire instantly.
-        self.voice_samples =
-            ((voice_ms as u64 * EARSHOT_RATE as u64) / 1000).min(u32::MAX as u64) as u32;
+        self.vad.set_voice_ms(voice_ms);
     }
 
     fn set_silence_ms(&mut self, silence_ms: u32) {
-        // Same overflow guard as `set_voice_ms`.
-        self.silence_samples =
-            ((silence_ms as u64 * EARSHOT_RATE as u64) / 1000).min(u32::MAX as u64) as u32;
+        self.vad.set_silence_ms(silence_ms);
     }
 }
 
 /// Downmixes interleaved multi-channel `pcm` to mono by averaging each frame into `out`
 /// (cleared and refilled). A trailing partial frame (`pcm.len() % channels != 0`) is dropped.
-#[cfg(feature = "earshot")]
+#[cfg(feature = "silero")]
 fn downmix(pcm: &[i16], channels: usize, out: &mut Vec<i16>) {
     if channels == 0 {
         return;
@@ -785,50 +767,6 @@ mod tests {
         pcm
     }
 
-    /// A more speech-like fixture than [`synthetic`]: a voiced source (sum of harmonics with 1/k
-    /// decay, ~120 Hz f₀) shaped by an onset/offset envelope plus low-level deterministic noise
-    /// for the broadband content real speech carries. earshot is trained on real speech, so a pure
-    /// 220 Hz tone may not score as voice — this raises the chance the neural VAD fires.
-    ///
-    /// Still synthetic: `earshot_speech_raises_start_talking` pins the fixture against the model
-    /// without a FreeSWITCH link, while the `live_fs` tests using it (the resampler path) must be
-    /// **confirmed on a real FreeSWITCH build**.
-    #[cfg(feature = "earshot")]
-    fn synthetic_speech(rate: u32, silence_ms: u32, speech_ms: u32, amp: i16) -> Vec<i16> {
-        let n = rate as usize * (silence_ms * 2 + speech_ms) as usize / 1000;
-        let mut pcm = vec![0i16; n];
-        let off = rate as usize * silence_ms as usize / 1000;
-        let len = rate as usize * speech_ms as usize / 1000;
-        let f0 = 120.0; // Hz — typical male voice
-        let ramp = (rate as usize / 20).min(len / 4); // ~50 ms onset/offset ramp
-        // Deterministic LCG noise so the fixture is reproducible.
-        let mut rng: u32 = 0x5EED;
-        for i in 0..len {
-            let t = i as f64 / rate as f64;
-            let mut s = 0.0;
-            for k in 1..=6_u32 {
-                let amp_k = amp as f64 / k as f64;
-                s += amp_k * (2.0 * std::f64::consts::PI * f0 * k as f64 * t).sin();
-            }
-            s /= 6.0; // normalize the harmonic sum
-            // onset/offset envelope.
-            let env = if i < ramp {
-                i as f64 / ramp as f64
-            } else if i > len.saturating_sub(ramp) {
-                ((len - i) as f64 / ramp as f64).max(0.0)
-            } else {
-                1.0
-            };
-            s *= env;
-            // ~5% broadband noise (breath/frication).
-            rng = rng.wrapping_mul(1103515245).wrapping_add(12345);
-            let noise = (rng as f64 / u32::MAX as f64 * 2.0 - 1.0) * (amp as f64 * 0.05);
-            s += noise;
-            pcm[off + i] = s.round().clamp(-32768.0, 32767.0) as i16;
-        }
-        pcm
-    }
-
     #[test]
     fn snap_recovers_onset_and_trims_tail() {
         let rate = 8000u32;
@@ -884,17 +822,6 @@ mod tests {
         assert!(reversed.samples(&pcm).is_empty());
     }
 
-    #[cfg(feature = "earshot")]
-    #[test]
-    fn speech_segments_clamps_huge_frame_ms() {
-        // Must not allocate `frame_samples(u32::MAX)`; the frame is clamped to `pcm.len()`.
-        let pcm = synthetic_speech(EARSHOT_RATE, 100, 300, 12_000);
-        let mut vad = Vad::with_engine(EARSHOT_RATE as i32, 1, VadEngine::Earshot)
-            .expect("earshot vad at 16 kHz");
-        let _ = vad.speech_segments(&pcm, u32::MAX);
-        assert!(vad.speech_segments(&[], u32::MAX).is_empty());
-    }
-
     #[test]
     fn duration_ms_handles_long_segments() {
         // 300 s at 16 kHz: `span * 1000` exceeds u32 without the u64 intermediate.
@@ -922,169 +849,6 @@ mod tests {
     #[test]
     fn vadengine_default_is_freeswitch() {
         assert_eq!(VadEngine::default(), VadEngine::FreeSwitch);
-    }
-
-    /// Drives the hysteresis directly (no model call) so it is deterministic and FreeSWITCH-
-    /// link-free. Verifies the `NONE* → START_TALKING → TALKING* → STOP_TALKING → NONE*` shape
-    /// and that each transition fires at exactly its configured threshold.
-    #[cfg(feature = "earshot")]
-    #[test]
-    fn earshot_hysteresis_start_and_stop() {
-        let mut inner = EarshotInner::new();
-        // ceil(threshold_samples / frame): the frame at which the accumulator first crosses it.
-        let voice_frames = (inner.voice_samples as usize).div_ceil(EARSHOT_FRAME);
-        let silence_frames = (inner.silence_samples as usize).div_ceil(EARSHOT_FRAME);
-
-        // Voice phase: NONE while onset accumulates, then exactly one START, then TALKING.
-        let mut states: Vec<VadState> = (0..voice_frames + 3).map(|_| inner.step(0.9)).collect();
-        let start_idx = states
-            .iter()
-            .position(|&s| s == VadState::START_TALKING)
-            .expect("START_TALKING must fire");
-        assert_eq!(
-            states
-                .iter()
-                .filter(|&&s| s == VadState::START_TALKING)
-                .count(),
-            1,
-            "exactly one START_TALKING"
-        );
-        assert!(
-            states[..start_idx].iter().all(|&s| s == VadState::NONE),
-            "pre-onset frames must be NONE"
-        );
-        assert!(
-            states[start_idx + 1..]
-                .iter()
-                .all(|&s| s == VadState::TALKING),
-            "post-onset frames must be TALKING"
-        );
-        assert_eq!(
-            start_idx + 1,
-            voice_frames,
-            "START fires at the onset threshold"
-        );
-
-        // Silence phase: TALKING while silence accumulates, then exactly one STOP, then NONE.
-        states = (0..silence_frames + 3).map(|_| inner.step(0.1)).collect();
-        let stop_idx = states
-            .iter()
-            .position(|&s| s == VadState::STOP_TALKING)
-            .expect("STOP_TALKING must fire");
-        assert_eq!(
-            states
-                .iter()
-                .filter(|&&s| s == VadState::STOP_TALKING)
-                .count(),
-            1,
-            "exactly one STOP_TALKING"
-        );
-        assert!(
-            states[..stop_idx].iter().all(|&s| s == VadState::TALKING),
-            "pre-stop frames must be TALKING"
-        );
-        assert!(
-            states[stop_idx + 1..].iter().all(|&s| s == VadState::NONE),
-            "post-stop frames must be NONE"
-        );
-        assert_eq!(
-            stop_idx + 1,
-            silence_frames,
-            "STOP fires at the silence threshold"
-        );
-
-        // After STOP, a voice frame restarts onset accumulation from zero (NONE until threshold).
-        assert_eq!(inner.step(0.9), VadState::NONE, "onset restarts from zero");
-    }
-
-    /// Feeding 16 kHz silence must never spuriously report speech. Pure-Rust, no FreeSWITCH link.
-    #[cfg(feature = "earshot")]
-    #[test]
-    fn earshot_silence_is_none() {
-        let mut inner = EarshotInner::new();
-        // 1 s of 16 kHz silence, fed in 256-sample chunks (earshot's frame size).
-        for _ in 0..(EARSHOT_RATE as usize / EARSHOT_FRAME) {
-            inner.process_16k(&[0i16; EARSHOT_FRAME]);
-        }
-        assert_eq!(
-            inner.state(),
-            VadState::NONE,
-            "silence must not start speech"
-        );
-    }
-
-    /// Speech-like audio must raise `START_TALKING` without any FreeSWITCH link. This pins the
-    /// earshot model/score behavior in the default build; the `live_fs` tests below exercise the
-    /// same fixture through `Vad`, but only run with a real FreeSWITCH build.
-    #[cfg(feature = "earshot")]
-    #[test]
-    fn earshot_speech_raises_start_talking() {
-        let pcm = synthetic_speech(EARSHOT_RATE, 500, 1000, 12_000);
-        let mut inner = EarshotInner::new();
-        let mut saw_start = false;
-        for chunk in pcm.as_chunks::<EARSHOT_FRAME>().0 {
-            if inner.process_16k(chunk) == VadState::START_TALKING {
-                saw_start = true;
-            }
-        }
-        assert!(saw_start, "speech-like audio must trigger START_TALKING");
-    }
-
-    /// `speech_segments` documents that earshot accepts any `frame_ms` (it re-frames to 16 ms
-    /// internally). A 30 ms caller frame makes one `process` call complete two internal frames
-    /// and returns only the last state, so the START transition can be masked; the utterance
-    /// must still be reported. Link-free: at 16 kHz the earshot path calls no FreeSWITCH symbol.
-    #[cfg(feature = "earshot")]
-    #[test]
-    fn earshot_speech_segments_with_30ms_frames() {
-        let pcm = synthetic_speech(EARSHOT_RATE, 500, 1000, 12_000);
-        let mut vad = Vad::with_engine(EARSHOT_RATE as i32, 1, VadEngine::Earshot)
-            .expect("earshot vad at 16 kHz");
-        let segs = vad.speech_segments(&pcm, 30);
-        assert!(
-            !segs.is_empty(),
-            "30 ms framing must not drop the utterance"
-        );
-    }
-
-    #[cfg(all(feature = "earshot", feature = "live_fs"))]
-    #[test]
-    fn earshot_vad_speech_segments() {
-        // 0.5 s silence + 1 s multi-harmonic "speech" + 0.5 s silence, 16 kHz.
-        // NOTE: earshot is speech-trained; confirm this fixture fires on a real FreeSWITCH build.
-        let pcm = synthetic_speech(EARSHOT_RATE, 500, 1000, 12_000);
-        let mut vad = Vad::with_engine(EARSHOT_RATE as i32, 1, VadEngine::Earshot)
-            .expect("earshot vad at 16 kHz");
-        let segs = vad.speech_segments(&pcm, 16);
-        assert!(!segs.is_empty(), "earshot should detect speech segments");
-        for s in &segs {
-            assert!(s.end_sample > s.start_sample);
-        }
-    }
-
-    #[cfg(all(feature = "earshot", feature = "live_fs"))]
-    #[test]
-    fn earshot_vad_resampled_8k() {
-        // 8 kHz input exercises the earshot resampler path (pipeline 8k → model 16k).
-        // NOTE: confirm on a real FreeSWITCH build.
-        let pcm = synthetic_speech(8000, 500, 1000, 12_000);
-        let mut vad = Vad::with_engine(8000, 1, VadEngine::Earshot).expect("earshot vad at 8 kHz");
-        // Feed in 20 ms frames; we simply assert it processes without panicking and the VAD
-        // reports some transition over a speechy buffer.
-        let frame = 160usize; // 20 ms @ 8 kHz
-        let mut any = false;
-        let mut off = 0;
-        while off < pcm.len() {
-            let n = frame.min(pcm.len() - off);
-            let mut buf = vec![0i16; frame];
-            buf[..n].copy_from_slice(&pcm[off..off + n]);
-            let st = vad.process(&mut buf);
-            if st != VadState::NONE {
-                any = true;
-            }
-            off += frame;
-        }
-        assert!(any, "expected at least one non-NONE state over speech");
     }
 
     #[cfg(feature = "live_fs")]
