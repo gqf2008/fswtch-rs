@@ -29,6 +29,7 @@ unwind across the FFI boundary into FreeSWITCH, and `fswtch_rs::sys` is kept
 | [`fswtch-rs-apm-sys`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-apm-sys) | Raw bindings to the vendored WebRTC audio-processing C++. |
 | [`fswtch-rs-vad`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-vad) | Standalone streaming VAD: Silero VAD (v5/v6, pure Rust, default), earshot (default), and FireRedVAD (candle, `firered` feature); no FreeSWITCH symbols. |
 | [`fswtch-rs-turn`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-turn) | Standalone streaming turn-taking inference: isocue-turn-adapt (16 kHz, 10 ms steps, pure Rust, ONNX weights parsed directly, no ML runtime); no FreeSWITCH symbols. |
+| [`fswtch-rs-tinyasr`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-tinyasr) | Standalone speech recognition: tinyasr (Zipformer2 INT4, 75 languages, pure Rust) with directory/bytes model loading, live sessions and one-shot transcription; no FreeSWITCH symbols. |
 | [`fswtch-rs-rt`](https://github.com/gqf2008/fswtch-rs/tree/master/crates/fswtch-rs-rt) | Process-shared tokio runtime (`dylib`) shared by deployable modules. |
 
 **Deployable modules** — cdylib endpoint interfaces built on `fswtch-rs` live

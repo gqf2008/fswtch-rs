@@ -21,6 +21,8 @@ workspace** — there is no root package; all crates live under `crates/`:
 - `crates/fswtch-rs-apm-sys`: raw generated bindings to the vendored WebRTC audio-processing C++.
 - `crates/fswtch-rs-vad`: standalone streaming VAD, no FreeSWITCH symbols, no `fswtch-rs`/`fswtch-rs-sys` dependency (unlike `fswtch_rs::Vad`). Default `silero` feature = Silero VAD (v5/v6, 16 kHz) in pure Rust (ONNX weights parsed directly, no ML runtime); default `earshot` feature = model-less earshot engine (`EarshotVad`, migrated from `fswtch_rs::Vad`); opt-in `firered` feature keeps the original FireRedVAD-Stream-VAD (candle, 25 ms frames). Reports `SpeechStarted`/`SpeechEnded` facts; barge-in judgment is downstream. `fswtch-rs` depends on this crate (silero only, optional) for `VadEngine::Silero`, so publish it before `fswtch-rs`.
 - `crates/fswtch-rs-turn`: standalone streaming turn-taking inference over the `isocue-turn-adapt` ONNX graph (16 kHz, 10 ms steps, both sides of a call → four probabilities), pure Rust (ONNX weights parsed directly, no ML runtime), no FreeSWITCH symbols; also ports the SDK's reply policy (`TurnPolicy` / `TurnEvent`), `push_resampled`/`Resampler` and the live `push_live` rules.
+- `crates/fswtch-rs-tinyasr-src`: tinyasr's upstream Apache-2.0 source vendored verbatim (commit `c2e03f26`). crates.io `tinyasr` 0.1.0 is GPL-3.0-or-later and the upstream git repo carries ~2 GB of models, so neither is depended on. Its lints are allowed in its `Cargo.toml`; do not reformat the vendored files. Publish before `fswtch-rs-tinyasr`.
+- `crates/fswtch-rs-tinyasr`: standalone speech recognition over the vendored tinyasr (Zipformer2 INT4, 75 languages; pure Rust, no FreeSWITCH symbols). Loads a model directory (`*.tzf` + `silero_vad.onnx`, optional `tinylid.bin` / `tinypar.tpar`), live `AsrSession` (i16/f32 frames, text snapshots) and one-shot `transcribe`; one language per recognition (tinyasr's own check, error lists the model's languages), `detect_language` (tinylid) picks it. Decoding/AEC stay in `fswtch-rs-vad` / `fswtch-rs-apm`.
 - `crates/fswtch-rs-rt`: process-shared tokio runtime built as a `dylib` — every deployable cdylib module shares ONE runtime/worker pool through it (`start`/`stop` are reference-counted).
 
 Deployable endpoint modules built on `fswtch-rs` live **downstream** (in the
@@ -91,14 +93,16 @@ FREESWITCH_LIB_DIR=/usr/lib/freeswitch cargo build
 ## Publishing
 
 The published crates (`fswtch-rs`, `fswtch-rs-sys`, `fswtch-rs-src`, `fswtch-rs-apm`,
-`fswtch-rs-apm-sys`, `fswtch-rs-vad`, `fswtch-rs-turn`, `fswtch-rs-rt`) are released to crates.io in
-dependency order.
+`fswtch-rs-apm-sys`, `fswtch-rs-vad`, `fswtch-rs-turn`, `fswtch-rs-tinyasr-src`,
+`fswtch-rs-tinyasr`, `fswtch-rs-rt`) are released to crates.io in dependency order.
 
 ```sh
 cargo publish -p fswtch-rs-src
 cargo publish -p fswtch-rs-sys
 cargo publish -p fswtch-rs-vad
 cargo publish -p fswtch-rs-turn
+cargo publish -p fswtch-rs-tinyasr-src
+cargo publish -p fswtch-rs-tinyasr
 cargo publish -p fswtch-rs
 cargo publish -p fswtch-rs-apm-sys
 cargo publish -p fswtch-rs-apm
@@ -108,8 +112,9 @@ cargo publish -p fswtch-rs-rt
 Before publishing, run the focused Rust checks.
 
 Tag pushes (`v*`) run `.github/workflows/release.yml`, which verifies that the
-tag matches the workspace version and publishes the eight crates in dependency
-order. The workflow requires a `CARGO_REGISTRY_TOKEN` repository secret.
+tag matches the workspace version and publishes the ten crates in dependency
+order (`fswtch-rs-tinyasr-src` before `fswtch-rs-tinyasr`). The workflow requires a
+`CARGO_REGISTRY_TOKEN` repository secret.
 
 Downstream crates cannot be `cargo package`-verified until their matching
 workspace-version dependencies are live on crates.io. To pre-verify locally,
