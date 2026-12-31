@@ -2,6 +2,28 @@
 
 All notable changes to this workspace.
 
+## Unreleased
+
+- **New crate `fswtch-rs-tinyasr`**: standalone speech recognition wrapping the
+  [`tinyasr`](https://github.com/dkaraush/tinyasr) crate (Zipformer2 INT4 transducer, 75
+  languages, pure Rust, no ML runtime, no FreeSWITCH symbols). `AsrModels` loads a model
+  directory (`*.tzf` recognizer, `silero_vad.onnx`, optional `tinylid.bin` and
+  `tinypar.tpar`) or the same as bytes, rejects a language code the model does not have (an
+  error listing the model's languages), and offers tinylid language detection
+  (`detect_language`; when there is speech it is always one of the model's languages, so
+  check `prob` for confidence). `AsrSession` is the live session over 16 kHz mono audio
+  (`push`, `push_i16` for FreeSWITCH-style frames, `finish`): it returns tinyasr's `Event`s
+  and keeps `committed_text` / `partial_text` / `text` up to date. `transcribe` /
+  `transcribe_i16` / `transcribe_in` run the full-context pass over a finished recording
+  (`Transcript { words, text, lang }`). Models are downloaded from Hugging Face
+  (TelegramMessenger/TinyASR), not vendored; model tests run when `FSWTCH_RS_TINYASR_DIR` is
+  set. The recognizer comes from the new `fswtch-rs-tinyasr-src` crate: upstream tinyasr's
+  Apache-2.0 source (commit `c2e03f26`) copied verbatim into the workspace — crates.io
+  `tinyasr` 0.1.0 is GPL-3.0-or-later and the upstream git repository carries ~2 GB of model
+  files, so neither is depended on. Because `cargo publish` refuses a
+  dependency without a version requirement, `fswtch-rs-tinyasr` is left out of the release
+  publish loop until an Apache-2.0 `tinyasr` release is on crates.io.
+
 ## 0.19.0
 
 - **New crate `fswtch-rs-turn`**: standalone streaming turn-taking inference over the

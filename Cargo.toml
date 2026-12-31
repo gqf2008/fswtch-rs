@@ -2,6 +2,8 @@
 members = [
     "crates/fswtch-rs-vad",
     "crates/fswtch-rs-turn",
+    "crates/fswtch-rs-tinyasr",
+    "crates/fswtch-rs-tinyasr-src",
     "crates/fswtch-rs",
     "crates/fswtch-rs-sys",
     "crates/fswtch-rs-src",

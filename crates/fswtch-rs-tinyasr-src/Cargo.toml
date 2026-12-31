@@ -1,0 +1,35 @@
+[package]
+name = "fswtch-rs-tinyasr-src"
+version.workspace = true
+edition = "2024"
+authors = ["dkaraush and tinyasr contributors"]
+license = "Apache-2.0"
+description = "Vendored tinyasr source (Apache-2.0, upstream dkaraush/tinyasr at c2e03f26): lightweight Zipformer2 INT4 speech recognition and language identification, pure Rust, no dependencies"
+readme = "README.md"
+repository = "https://github.com/dkaraush/tinyasr"
+rust-version = "1.95"
+include = ["src/**", "include/**", "Cargo.toml", "README.md", "LICENSE"]
+
+[lib]
+# Upstream's own tests and doc examples (which name the crate `tinyasr`) are not this
+# workspace's gate; the wrapper crate tests the vendored code against a real model instead.
+test = false
+doctest = false
+
+[features]
+default = ["std"]
+std = []
+c-api = []
+
+# The source is upstream's, copied verbatim: its lints are not this workspace's to fix.
+[lints.rust]
+warnings = "allow"
+dead_code = "allow"
+unused = "allow"
+
+[lints.rust.unexpected_cfgs]
+level = "allow"
+
+[lints.clippy]
+all = { level = "allow", priority = -1 }
+pedantic = { level = "allow", priority = -1 }

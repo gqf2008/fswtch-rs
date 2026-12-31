@@ -1,0 +1,19 @@
+[package]
+name = "fswtch-rs-tinyasr"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Standalone streaming speech recognition for FreeSWITCH Rust modules: tinyasr (Zipformer2 INT4, 75 languages, pure Rust); no FreeSWITCH symbols"
+readme = "README.md"
+repository.workspace = true
+rust-version = "1.95"
+
+[dependencies]
+anyhow = "1"
+# tinyasr, vendored as an Apache-2.0 crate (the crates.io `tinyasr` 0.1.0 is GPL-3.0-or-later
+# and the upstream git repository carries ~2 GB of model files).
+tinyasr = { package = "fswtch-rs-tinyasr-src", version = "0.19.0", path = "../fswtch-rs-tinyasr-src" }
+
+[lints]
+workspace = true

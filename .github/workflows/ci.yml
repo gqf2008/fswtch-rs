@@ -72,8 +72,11 @@ jobs:
       # macOS only: the test binary leaves FreeSWITCH `switch_*` symbols
       # undefined and relies on lazy binding, which Linux's linker rejects. The
       # FFI-backed tests themselves stay gated behind the `live_fs` feature.
+      # The vendored tinyasr source is left out: its own unit tests rely on wrapping index
+      # arithmetic in the aarch64 MMLA kernel and panic in a debug build (they pass in
+      # release); fswtch-rs-tinyasr tests the vendored code against a real model instead.
       - name: test
-        run: cargo test --workspace --lib
+        run: cargo test --workspace --lib --exclude fswtch-rs-tinyasr-src
 
       # The turn-taking crate is pure Rust: this runs its integration tests
       # (tests/golden.rs: golden policy replay, malformed-model rejection,
@@ -81,6 +84,12 @@ jobs:
       # tests skip when FSWTCH_RS_TURN_MODEL is unset.
       - name: test fswtch-rs-turn
         run: cargo test -p fswtch-rs-turn --locked
+
+      # The tinyasr wrapper is pure Rust too: its `tests/model.rs` (directory and
+      # language-code errors; model tests skip when FSWTCH_RS_TINYASR_DIR is unset)
+      # and doctest, which `--lib` does not reach.
+      - name: test fswtch-rs-tinyasr
+        run: cargo test -p fswtch-rs-tinyasr --locked
 
   apm-test:
     name: ubuntu — APM lib tests
@@ -173,6 +182,9 @@ jobs:
       - name: check fswtch-rs-turn
         run: cargo check -p fswtch-rs-turn --all-targets --locked
 
+      - name: check fswtch-rs-tinyasr
+        run: cargo check -p fswtch-rs-tinyasr --all-targets --locked
+
   package:
     name: package contents
     runs-on: ubuntu-latest
@@ -203,6 +215,9 @@ jobs:
             --config 'patch.crates-io.fswtch-rs.path="crates/fswtch-rs"'
           cargo package --list -p fswtch-rs-vad
           cargo package --list -p fswtch-rs-turn
+          cargo package --list -p fswtch-rs-tinyasr-src
+          cargo package --list -p fswtch-rs-tinyasr \
+            --config 'patch.crates-io.fswtch-rs-tinyasr-src.path="crates/fswtch-rs-tinyasr-src"'
           cargo package --list -p fswtch-rs-rt
 
       # Keep the vendored C++ crate under crates.io's 10 MB compressed limit.

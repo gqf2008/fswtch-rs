@@ -783,6 +783,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fswtch-rs-tinyasr"
+version = "0.19.0"
+dependencies = [
+ "anyhow",
+ "fswtch-rs-tinyasr-src",
+]
+
+[[package]]
+name = "fswtch-rs-tinyasr-src"
+version = "0.19.0"
+
+[[package]]
 name = "fswtch-rs-turn"
 version = "0.19.0"
 dependencies = [

@@ -33,11 +33,24 @@ under `crates/`:
   probabilities), pure Rust with ONNX weights parsed directly (no ML runtime); also ports
   the SDK's reply policy (`TurnPolicy` → `TurnEvent`), the chunk-invariant `Resampler` /
   `push_resampled` and the live `push_live` rules; no FreeSWITCH symbols.
+- `fswtch-rs-tinyasr-src` — vendored tinyasr source (Apache-2.0, upstream `c2e03f26`, copied
+  verbatim; `doctest = false`, its lints allowed in its `Cargo.toml`). Publish before
+  `fswtch-rs-tinyasr`.
+- `fswtch-rs-tinyasr` — standalone speech recognition wrapping the `tinyasr` crate
+  (Zipformer2 INT4, 75 languages, pure Rust): model-directory loading (`*.tzf` +
+  `silero_vad.onnx`, optional `tinylid.bin`/`tinypar.tpar`), live `AsrSession` and one-shot
+  `transcribe`; no FreeSWITCH symbols. Its `tinyasr` dependency is the vendored
+  `fswtch-rs-tinyasr-src` crate: upstream's Apache-2.0 source copied verbatim (commit
+  `c2e03f26`); crates.io `tinyasr` 0.1.0 is GPL-3.0-or-later and the upstream git repo carries
+  ~2 GB of models — never depend on either. The vendored crate's own lints are allowed in its
+  `Cargo.toml` and its upstream tests are off (`test = false`; they panic in debug builds on
+  aarch64, pass in release) — run `cargo test --workspace --lib --exclude
+  fswtch-rs-tinyasr-src`. Do not reformat its source.
 - `fswtch-rs-rt` — process-shared tokio runtime `dylib` shared by deployable modules.
 
 `fswtch-rs-apm` and `fswtch-rs-apm-sys` are workspace members through
 `fswtch-rs`'s path dev-dependency even though the root `[workspace] members`
-list does not name them, so `cargo … --workspace` covers all eight crates.
+list does not name them, so `cargo … --workspace` covers all ten crates.
 
 Deployable endpoint modules built on `fswtch-rs` live **downstream** (e.g. the
 `vox-seat` repo), not in this workspace. **Owner rule (from `AGENTS.md`): do not
@@ -76,12 +89,15 @@ cargo clippy --workspace --all-targets
 CI (`.github/workflows/ci.yml`) runs `cargo fmt --all --check`,
 `cargo check --workspace --all-targets`, and `cargo clippy --workspace
 --all-targets -- -D warnings` on ubuntu + macos. It also runs a macOS
-`cargo test --workspace --lib` job plus `cargo test -p fswtch-rs-turn --locked`
-(the latter covers `tests/golden.rs` and the doctests; the FreeSWITCH-linked
-test binaries leave `switch_*` symbols undefined, which Linux's linker rejects),
-an MSRV 1.95 job (`cargo check -p fswtch-rs --lib --locked` and `cargo check -p
-fswtch-rs-turn --all-targets --locked`), and a `cargo package --list` job for
-all eight crates. Match that gate before pushing.
+`cargo test --workspace --lib --exclude fswtch-rs-tinyasr-src` job plus `cargo test -p fswtch-rs-turn --locked`
+(covering `tests/golden.rs` and its doctests) and `cargo test -p
+fswtch-rs-tinyasr --locked` (its `tests/model.rs` and doctest; the model tests
+skip when `FSWTCH_RS_TINYASR_DIR` is unset; the FreeSWITCH-linked test binaries
+leave `switch_*` symbols undefined, which Linux's linker rejects), an MSRV 1.95
+job (`cargo check -p fswtch-rs --lib --locked`, `cargo check -p fswtch-rs-turn
+--all-targets --locked` and `cargo check -p fswtch-rs-tinyasr --all-targets
+--locked`), and a `cargo package --list` job for all ten crates. Match that gate
+before pushing.
 
 An untracked local `.cargo/config.toml` may redirect `target-dir` outside the
 repo (on the maintainer's machine: `/Volumes/DataExt/tmp/cargo-target/fswtch-rs`),
@@ -99,7 +115,8 @@ and `--all-targets`.
 Run a single test: `cargo test -p fswtch-rs <name>` (e.g.
 `cargo test -p fswtch-rs resample::tests`). Tests live inline in each
 `crates/fswtch-rs/src/*.rs` module, not in a separate `tests/` dir;
-`crates/fswtch-rs-turn` keeps its model-gated golden tests in `tests/golden.rs`.
+`crates/fswtch-rs-turn` keeps its model-gated golden tests in `tests/golden.rs`,
+`crates/fswtch-rs-tinyasr` its model-gated tests in `tests/model.rs`.
 
 ### Features (`fswtch-rs`)
 
@@ -328,6 +345,11 @@ cargo publish -p fswtch-rs-apm-sys
 cargo publish -p fswtch-rs-apm
 cargo publish -p fswtch-rs-rt
 ```
+
+`fswtch-rs-tinyasr` is not publishable while `tinyasr` is a git-only dependency:
+`cargo publish` requires a version requirement on every dependency (the crates.io
+0.1.0 is GPL-3.0-or-later), so it is left out of `release.yml` until an Apache-2.0
+`tinyasr` release is on crates.io.
 
 `fswtch-rs`'s dev-dependency on `fswtch-rs-apm` is deliberately **path-only
 (no `version`)**: `fswtch-rs-apm` dev-depends back on `fswtch-rs`, and giving
