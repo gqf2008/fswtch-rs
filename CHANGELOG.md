@@ -2,6 +2,40 @@
 
 All notable changes to this workspace.
 
+## 0.19.0
+
+- **New crate `fswtch-rs-turn`**: standalone streaming turn-taking inference over the
+  `isocue/isocue-turn-adapt` ONNX graph (`conv.dyad_turn_adapt.v1`) in pure Rust — no ML
+  runtime (no ONNX Runtime, no candle), no FreeSWITCH symbols, no dependency on `fswtch-rs`
+  or `fswtch-rs-vad`. `TurnAdaptModel::from_file` / `from_onnx_bytes` read `model_fp32.onnx`
+  or `model_int8.onnx` straight from their protobuf (the graph contract is checked against
+  the model metadata) and execute the graph with a small interpreter of the operators it
+  uses. `TurnAdapt::push(user, partner)` / `push_stereo` take 16 kHz float32 mono audio per
+  side — interleaved 10 ms hops of 160 samples per side, the user's audio being the clock —
+  and return a `TurnStep` per hop with `take_floor`, `floor_elsewhere`, `user_speech` and
+  `partner_speech`. State tensors start at zero, live only in the stream, and `reset()`
+  clears them; one `Arc<TurnAdaptModel>` serves any number of streams. The SDK's reply
+  policy is ported too: `TurnPolicy` (`TurnPolicyParams`: `threshold` 0.7, `action_delay_ms`
+  200, `timeout_ms` 2000, `pause_start_threshold` 0.5) consumes the rows and returns each
+  changed `TurnDecision` — `track_id`, `step_idx`, `pts_us`, `pause_us`, the row's
+  probabilities and a `TurnEvent` (`Wait` / `TakeFloor` / `BackchannelHold`);
+  `push_track(track_id, rows)` lets one policy serve several streams;
+  `TurnAdapt::push_with_policy` / `push_stereo_with_policy` chain inference and policy.
+  Audio support matches the SDK's runner: `TurnAdapt::push_resampled` down-mixes channels
+  and converts any rate with the public stateful `Resampler` (polyphase windowed sinc,
+  chunk-invariant); `TurnAdapt::push_live(user, partner, now_us)` applies the SDK's live
+  rules (silence for a user track more than 200 ms overdue, a skip for partner audio that
+  stays 200 ms ahead), `cut_partner()` drops waiting partner audio and `advance_clock(steps)`
+  moves the step counter over a gap. Tensor buffers are shared behind an `Arc`, so the
+  shape-only operators and `Tensor::clone` no longer copy values. Golden tests compare 100 steps
+  against ONNX Runtime rows and run when `FSWTCH_RS_TURN_MODEL` names a model file; the
+  policy tests replay the embedded golden rows and the SDK's transition expectations without
+  weights. Performance: ~0.3 ms per 10 ms step (release, Apple Silicon; fp32 ~310 µs, INT8
+  ~330 µs — on par with ONNX Runtime's single-thread CPU kernels), ~2 ms to load, 74 KB of
+  state per stream.
+- All eight crates move to 0.19.0 together (a new crate cannot be published under the
+  already-released 0.18.0 tag).
+
 ## 0.18.0
 
 - **Breaking default (`fswtch-rs-vad`): the default engine is now Silero VAD (v5/v6, 16 kHz

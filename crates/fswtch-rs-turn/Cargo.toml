@@ -1,0 +1,16 @@
+[package]
+name = "fswtch-rs-turn"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Streaming turn-taking inference — isocue-turn-adapt (16 kHz, 10 ms steps, pure Rust, ONNX weights parsed directly, no ML runtime); standalone, no FreeSWITCH symbols"
+readme = "README.md"
+repository.workspace = true
+rust-version = "1.95"
+
+[dependencies]
+anyhow = "1"
+
+[lints]
+workspace = true

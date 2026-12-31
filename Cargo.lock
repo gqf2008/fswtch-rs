@@ -729,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "fswtch-rs"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "base64 0.22.1",
  "fswtch-rs-apm",
@@ -747,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "fswtch-rs-apm"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "fswtch-rs",
  "fswtch-rs-apm-sys",
@@ -755,7 +755,7 @@ dependencies = [
 
 [[package]]
 name = "fswtch-rs-apm-sys"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "bindgen",
  "cmake",
@@ -763,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "fswtch-rs-rt"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "tokio",
  "tracing",
@@ -771,11 +771,11 @@ dependencies = [
 
 [[package]]
 name = "fswtch-rs-src"
-version = "0.18.0"
+version = "0.19.0"
 
 [[package]]
 name = "fswtch-rs-sys"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "bindgen",
  "fswtch-rs-src",
@@ -783,8 +783,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fswtch-rs-turn"
+version = "0.19.0"
+dependencies = [
+ "anyhow",
+]
+
+[[package]]
 name = "fswtch-rs-vad"
-version = "0.18.0"
+version = "0.19.0"
 dependencies = [
  "anyhow",
  "candle-core",
