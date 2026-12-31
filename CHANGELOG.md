@@ -2,7 +2,7 @@
 
 All notable changes to this workspace.
 
-## Unreleased
+## 0.19.0
 
 - **New crate `fswtch-rs-turn`**: standalone streaming turn-taking inference over the
   `isocue/isocue-turn-adapt` ONNX graph (`conv.dyad_turn_adapt.v1`) in pure Rust — no ML
@@ -33,6 +33,8 @@ All notable changes to this workspace.
   weights. Performance: ~0.3 ms per 10 ms step (release, Apple Silicon; fp32 ~310 µs, INT8
   ~330 µs — on par with ONNX Runtime's single-thread CPU kernels), ~2 ms to load, 74 KB of
   state per stream.
+- All eight crates move to 0.19.0 together (a new crate cannot be published under the
+  already-released 0.18.0 tag).
 
 ## 0.18.0
 
