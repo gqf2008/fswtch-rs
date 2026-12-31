@@ -783,6 +783,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fswtch-rs-turn"
+version = "0.18.0"
+dependencies = [
+ "anyhow",
+]
+
+[[package]]
 name = "fswtch-rs-vad"
 version = "0.18.0"
 dependencies = [

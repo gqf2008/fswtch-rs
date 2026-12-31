@@ -75,6 +75,13 @@ jobs:
       - name: test
         run: cargo test --workspace --lib
 
+      # The turn-taking crate is pure Rust: this runs its integration tests
+      # (tests/golden.rs: golden policy replay, malformed-model rejection,
+      # Send/Sync) and doctests, which `--lib` does not reach. The model-gated
+      # tests skip when FSWTCH_RS_TURN_MODEL is unset.
+      - name: test fswtch-rs-turn
+        run: cargo test -p fswtch-rs-turn --locked
+
   apm-test:
     name: ubuntu — APM lib tests
     runs-on: ubuntu-latest
@@ -163,6 +170,9 @@ jobs:
       - name: check
         run: cargo check -p fswtch-rs --lib --locked
 
+      - name: check fswtch-rs-turn
+        run: cargo check -p fswtch-rs-turn --all-targets --locked
+
   package:
     name: package contents
     runs-on: ubuntu-latest
@@ -192,6 +202,7 @@ jobs:
             --config 'patch.crates-io.fswtch-rs-apm-sys.path="crates/fswtch-rs-apm-sys"' \
             --config 'patch.crates-io.fswtch-rs.path="crates/fswtch-rs"'
           cargo package --list -p fswtch-rs-vad
+          cargo package --list -p fswtch-rs-turn
           cargo package --list -p fswtch-rs-rt
 
       # Keep the vendored C++ crate under crates.io's 10 MB compressed limit.

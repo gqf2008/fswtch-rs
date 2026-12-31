@@ -20,6 +20,7 @@ workspace** — there is no root package; all crates live under `crates/`:
 - `crates/fswtch-rs-apm`: safe Rust wrappers over the vendored WebRTC audio-processing C++ (AEC3 / high-pass filter / noise suppressor / full AGC2).
 - `crates/fswtch-rs-apm-sys`: raw generated bindings to the vendored WebRTC audio-processing C++.
 - `crates/fswtch-rs-vad`: standalone streaming VAD, no FreeSWITCH symbols, no `fswtch-rs`/`fswtch-rs-sys` dependency (unlike `fswtch_rs::Vad`). Default `silero` feature = Silero VAD (v5/v6, 16 kHz) in pure Rust (ONNX weights parsed directly, no ML runtime); default `earshot` feature = model-less earshot engine (`EarshotVad`, migrated from `fswtch_rs::Vad`); opt-in `firered` feature keeps the original FireRedVAD-Stream-VAD (candle, 25 ms frames). Reports `SpeechStarted`/`SpeechEnded` facts; barge-in judgment is downstream. `fswtch-rs` depends on this crate (silero only, optional) for `VadEngine::Silero`, so publish it before `fswtch-rs`.
+- `crates/fswtch-rs-turn`: standalone streaming turn-taking inference over the `isocue-turn-adapt` ONNX graph (16 kHz, 10 ms steps, both sides of a call → four probabilities), pure Rust (ONNX weights parsed directly, no ML runtime), no FreeSWITCH symbols; also ports the SDK's reply policy (`TurnPolicy` / `TurnEvent`), `push_resampled`/`Resampler` and the live `push_live` rules.
 - `crates/fswtch-rs-rt`: process-shared tokio runtime built as a `dylib` — every deployable cdylib module shares ONE runtime/worker pool through it (`start`/`stop` are reference-counted).
 
 Deployable endpoint modules built on `fswtch-rs` live **downstream** (in the
@@ -90,13 +91,14 @@ FREESWITCH_LIB_DIR=/usr/lib/freeswitch cargo build
 ## Publishing
 
 The published crates (`fswtch-rs`, `fswtch-rs-sys`, `fswtch-rs-src`, `fswtch-rs-apm`,
-`fswtch-rs-apm-sys`, `fswtch-rs-vad`, `fswtch-rs-rt`) are released to crates.io in
+`fswtch-rs-apm-sys`, `fswtch-rs-vad`, `fswtch-rs-turn`, `fswtch-rs-rt`) are released to crates.io in
 dependency order.
 
 ```sh
 cargo publish -p fswtch-rs-src
 cargo publish -p fswtch-rs-sys
 cargo publish -p fswtch-rs-vad
+cargo publish -p fswtch-rs-turn
 cargo publish -p fswtch-rs
 cargo publish -p fswtch-rs-apm-sys
 cargo publish -p fswtch-rs-apm
@@ -106,7 +108,7 @@ cargo publish -p fswtch-rs-rt
 Before publishing, run the focused Rust checks.
 
 Tag pushes (`v*`) run `.github/workflows/release.yml`, which verifies that the
-tag matches the workspace version and publishes the seven crates in dependency
+tag matches the workspace version and publishes the eight crates in dependency
 order. The workflow requires a `CARGO_REGISTRY_TOKEN` repository secret.
 
 Downstream crates cannot be `cargo package`-verified until their matching

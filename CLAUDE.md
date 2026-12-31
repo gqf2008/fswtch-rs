@@ -28,11 +28,16 @@ under `crates/`:
   directly, no ML runtime); default `earshot` feature = model-less earshot engine
   (`EarshotVad`, migrated from `fswtch_rs::Vad`); opt-in `firered` feature keeps the
   original FireRedVAD (candle, 25 ms frames).
+- `fswtch-rs-turn` — standalone streaming **turn-taking** inference over the
+  `isocue-turn-adapt` ONNX graph (16 kHz, 10 ms steps, both sides of a call, four
+  probabilities), pure Rust with ONNX weights parsed directly (no ML runtime); also ports
+  the SDK's reply policy (`TurnPolicy` → `TurnEvent`), the chunk-invariant `Resampler` /
+  `push_resampled` and the live `push_live` rules; no FreeSWITCH symbols.
 - `fswtch-rs-rt` — process-shared tokio runtime `dylib` shared by deployable modules.
 
 `fswtch-rs-apm` and `fswtch-rs-apm-sys` are workspace members through
 `fswtch-rs`'s path dev-dependency even though the root `[workspace] members`
-list does not name them, so `cargo … --workspace` covers all seven crates.
+list does not name them, so `cargo … --workspace` covers all eight crates.
 
 Deployable endpoint modules built on `fswtch-rs` live **downstream** (e.g. the
 `vox-seat` repo), not in this workspace. **Owner rule (from `AGENTS.md`): do not
@@ -71,10 +76,12 @@ cargo clippy --workspace --all-targets
 CI (`.github/workflows/ci.yml`) runs `cargo fmt --all --check`,
 `cargo check --workspace --all-targets`, and `cargo clippy --workspace
 --all-targets -- -D warnings` on ubuntu + macos. It also runs a macOS
-`cargo test --workspace --lib` job (the test binary leaves FreeSWITCH symbols
-undefined, which Linux's linker rejects), an MSRV 1.95 `cargo check -p
-fswtch-rs --lib --locked` job, and a `cargo package --list` job for all seven
-crates. Match that gate before pushing.
+`cargo test --workspace --lib` job plus `cargo test -p fswtch-rs-turn --locked`
+(the latter covers `tests/golden.rs` and the doctests; the FreeSWITCH-linked
+test binaries leave `switch_*` symbols undefined, which Linux's linker rejects),
+an MSRV 1.95 job (`cargo check -p fswtch-rs --lib --locked` and `cargo check -p
+fswtch-rs-turn --all-targets --locked`), and a `cargo package --list` job for
+all eight crates. Match that gate before pushing.
 
 An untracked local `.cargo/config.toml` may redirect `target-dir` outside the
 repo (on the maintainer's machine: `/Volumes/DataExt/tmp/cargo-target/fswtch-rs`),
@@ -91,7 +98,8 @@ and `--all-targets`.
 
 Run a single test: `cargo test -p fswtch-rs <name>` (e.g.
 `cargo test -p fswtch-rs resample::tests`). Tests live inline in each
-`crates/fswtch-rs/src/*.rs` module, not in a separate `tests/` dir.
+`crates/fswtch-rs/src/*.rs` module, not in a separate `tests/` dir;
+`crates/fswtch-rs-turn` keeps its model-gated golden tests in `tests/golden.rs`.
 
 ### Features (`fswtch-rs`)
 
@@ -314,6 +322,7 @@ Publish in dependency order (run focused checks first):
 cargo publish -p fswtch-rs-src
 cargo publish -p fswtch-rs-sys
 cargo publish -p fswtch-rs-vad
+cargo publish -p fswtch-rs-turn
 cargo publish -p fswtch-rs
 cargo publish -p fswtch-rs-apm-sys
 cargo publish -p fswtch-rs-apm
