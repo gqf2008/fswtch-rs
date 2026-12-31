@@ -7,18 +7,19 @@ license.workspace = true
 description.workspace = true
 readme.workspace = true
 repository.workspace = true
-# Declared MSRV: earshot 2.0 requires Rust 1.95; edition-2024 let-chains require
-# 1.88. Not workspace-inherited since other crates may differ.
+# Declared MSRV: the workspace's earshot 2.0 (in `fswtch-rs-vad`) requires Rust 1.95;
+# edition-2024 let-chains require 1.88. Not workspace-inherited since other crates may differ.
 rust-version = "1.95"
 
 [dependencies]
-fswtch-rs-sys = { version = "0.17.0", path = "../fswtch-rs-sys" }
+fswtch-rs-sys = { version = "0.18.0", path = "../fswtch-rs-sys" }
 rubato = "3"
 wide = "0.7"
 nnnoiseless = { version = "0.5", default-features = false, optional = true }
-# Pure-Rust neural VAD engine used by `VadEngine::Earshot`. Optional + gated behind the `earshot`
-# feature (on by default). No C/link deps, so it does not affect the `bundled` (headers-only) build.
-earshot = { version = "2", optional = true }
+# Standalone Silero VAD engine used by `VadEngine::Silero` (pure Rust, no ML runtime; silero only,
+# so the earshot feature is not pulled in). Optional + gated behind the `silero` feature (on by
+# default).
+fswtch-rs-vad = { version = "0.18.0", path = "../fswtch-rs-vad", optional = true, default-features = false, features = ["silero"] }
 
 [dev-dependencies]
 futures-util = "0.3"
@@ -34,16 +35,18 @@ base64 = "0.22"
 fswtch-rs-apm = { path = "../fswtch-rs-apm" }
 
 [features]
-default = ["bundled", "denoise", "earshot"]
+default = ["bundled", "denoise", "silero"]
 bundled = ["fswtch-rs-sys/bundled"]
 # AI denoising via nnnoiseless (RNNoise). Default-on to match the upstream
 # audio-dsp crate; disable with --no-default-features to drop nnnoiseless.
 denoise = ["dep:nnnoiseless"]
-# Enables the earshot neural VAD engine (`VadEngine::Earshot`) and the `earshot` dependency. On by
-# default; disable (`default-features = false`) to ship only the FreeSwitch engine without compiling
-# earshot. Note: the FreeSwitch engine is always compiled, so `Vad` always references `switch_vad_*`
-# symbols — the `Vad`-level earshot path is not FreeSWITCH-link-free (see vad.rs module docs).
-earshot = ["dep:earshot"]
+# Enables the Silero neural VAD engine (`VadEngine::Silero`) via `fswtch-rs-vad`. On by default;
+# disable by rebuilding with `default-features = false` plus the features you do want (e.g.
+# `features = ["bundled"]` — required for the headers-only build — and `denoise` if wanted) to
+# ship only the FreeSwitch engine without compiling fswtch-rs-vad. Note: the FreeSwitch engine is
+# always compiled, so `Vad` always references `switch_vad_*` symbols — the `Vad`-level Silero
+# path is not FreeSWITCH-link-free (see vad.rs module docs).
+silero = ["dep:fswtch-rs-vad"]
 # Enables unit tests that call into the live FreeSWITCH C API. These tests cannot link in the
 # headers-only `bundled` build (no freeswitch library is linked); enable `live_fs` only when a
 # real FreeSWITCH build is available via `FREESWITCH_LIB_DIR` or pkg-config.

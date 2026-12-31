@@ -22,9 +22,12 @@ under `crates/`:
 - `fswtch-rs-src` — packaged FreeSWITCH headers; the `bundled` build reads these.
 - `fswtch-rs-apm` / `fswtch-rs-apm-sys` — safe + raw wrappers over the vendored
   WebRTC audio-processing C++ (AEC3 / HPF / NS / full AGC2).
-- `fswtch-rs-vad` — standalone FireRedVAD **streaming** VAD inference (candle, CPU);
-  no FreeSWITCH symbols; reports `SpeechStarted`/`SpeechEnded` facts only
-  (barge-in judgment is downstream).
+- `fswtch-rs-vad` — standalone **streaming** VAD, no FreeSWITCH symbols; reports
+  `SpeechStarted`/`SpeechEnded` facts only (barge-in judgment is downstream). Default
+  `silero` feature = Silero VAD (v5/v6, 16 kHz) in pure Rust (ONNX weights parsed
+  directly, no ML runtime); default `earshot` feature = model-less earshot engine
+  (`EarshotVad`, migrated from `fswtch_rs::Vad`); opt-in `firered` feature keeps the
+  original FireRedVAD (candle, 25 ms frames).
 - `fswtch-rs-rt` — process-shared tokio runtime `dylib` shared by deployable modules.
 
 `fswtch-rs-apm` and `fswtch-rs-apm-sys` are workspace members through
@@ -94,10 +97,8 @@ Run a single test: `cargo test -p fswtch-rs <name>` (e.g.
 
 - `bundled` *(default)* — bindings from packaged headers; no system FreeSWITCH.
 - `denoise` *(default)* — RNNoise denoising (`dsp::DenoiseStage`, `nnnoiseless`).
-- `earshot` *(default)* — neural VAD engine (`VadEngine::Earshot`).
+- `silero` *(default)* — Silero neural VAD engine (`VadEngine::Silero(Arc<SileroModel>)`, via `fswtch-rs-vad`).
 - `live_fs` — tests that call the live FreeSWITCH C API (see below).
-
-`fswtch-rs-vad` has an opt-in `metal` feature (needs the Metal toolchain).
 
 ### `live_fs` feature — common false-failure source
 
@@ -312,10 +313,10 @@ Publish in dependency order (run focused checks first):
 ```sh
 cargo publish -p fswtch-rs-src
 cargo publish -p fswtch-rs-sys
+cargo publish -p fswtch-rs-vad
 cargo publish -p fswtch-rs
 cargo publish -p fswtch-rs-apm-sys
 cargo publish -p fswtch-rs-apm
-cargo publish -p fswtch-rs-vad
 cargo publish -p fswtch-rs-rt
 ```
 

@@ -12,9 +12,9 @@ use kaldi_native_fbank::{
 };
 
 use crate::{
-    audio::load_audio_with_resample,
     config::{CMVNData, FireRedVadConfig},
     conv::native_conv1d,
+    firered_audio::load_audio_with_resample,
     tensor_utils::apply_threshold,
 };
 pub struct CMVN {

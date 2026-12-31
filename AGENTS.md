@@ -19,7 +19,7 @@ workspace** — there is no root package; all crates live under `crates/`:
 - `crates/fswtch-rs-src`: packaged FreeSWITCH headers used by default bundled builds.
 - `crates/fswtch-rs-apm`: safe Rust wrappers over the vendored WebRTC audio-processing C++ (AEC3 / high-pass filter / noise suppressor / full AGC2).
 - `crates/fswtch-rs-apm-sys`: raw generated bindings to the vendored WebRTC audio-processing C++.
-- `crates/fswtch-rs-vad`: standalone FireRedVAD-Stream-VAD inference (candle, CPU) — streaming endpoint detection. No FreeSWITCH symbols, no `fswtch-rs`/`fswtch-rs-sys` dependency (unlike `fswtch_rs::Vad`). Reports `SpeechStarted`/`SpeechEnded` facts; barge-in judgment is downstream.
+- `crates/fswtch-rs-vad`: standalone streaming VAD, no FreeSWITCH symbols, no `fswtch-rs`/`fswtch-rs-sys` dependency (unlike `fswtch_rs::Vad`). Default `silero` feature = Silero VAD (v5/v6, 16 kHz) in pure Rust (ONNX weights parsed directly, no ML runtime); default `earshot` feature = model-less earshot engine (`EarshotVad`, migrated from `fswtch_rs::Vad`); opt-in `firered` feature keeps the original FireRedVAD-Stream-VAD (candle, 25 ms frames). Reports `SpeechStarted`/`SpeechEnded` facts; barge-in judgment is downstream. `fswtch-rs` depends on this crate (silero only, optional) for `VadEngine::Silero`, so publish it before `fswtch-rs`.
 - `crates/fswtch-rs-rt`: process-shared tokio runtime built as a `dylib` — every deployable cdylib module shares ONE runtime/worker pool through it (`start`/`stop` are reference-counted).
 
 Deployable endpoint modules built on `fswtch-rs` live **downstream** (in the
@@ -96,10 +96,10 @@ dependency order.
 ```sh
 cargo publish -p fswtch-rs-src
 cargo publish -p fswtch-rs-sys
+cargo publish -p fswtch-rs-vad
 cargo publish -p fswtch-rs
 cargo publish -p fswtch-rs-apm-sys
 cargo publish -p fswtch-rs-apm
-cargo publish -p fswtch-rs-vad
 cargo publish -p fswtch-rs-rt
 ```
 
